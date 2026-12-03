@@ -1,0 +1,6 @@
+{
+  "name": "MonitorB3 Sentinel — ScienceBit",
+  "description": "Monitor da Bolsa de Valores, Swing Trade, Análise Técnica Quantitativa e Sentinela de Carteira no WhatsApp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
