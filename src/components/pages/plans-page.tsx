@@ -14,16 +14,16 @@ import { useSentinelStore } from "@/lib/store";
 
 const FREQUENT_QUESTIONS = [
   {
-    q: "Qual a diferença entre o MonitorB3 Sentinel e alertas comuns de preço?",
-    a: "Além de bandas de preço e dividendos, o motor da ScienceBit Computer processa indicadores técnicos reais de Swing Trade: IFR-14 em sobrevenda (<30), Estocástico Lento, Zona de Ouro de Fibonacci (61,8%), Triple Screen de Alexander Elder e os 8 critérios SEPA de Mark Minervini.",
+    q: "Como o Radar B3 funciona no meu dia a dia?",
+    a: "Você adiciona as ações, fundos imobiliários, BDRs ou criptomoedas que deseja acompanhar e o Radar B3 envia avisos claros diretamente para o seu WhatsApp quando houver variações importantes, dividendos ou no fechamento do pregão.",
   },
   {
-    q: "Como funciona o disparo real para o meu WhatsApp?",
-    a: "O terminal lateral simula instantaneamente todos os gatilhos da sua custódia. Para receber no celular, basta colar o Phone Number ID e o Token da Meta WhatsApp Cloud API na aba Motor Sentinela.",
+    q: "Preciso ficar olhando gráficos ou planilhas?",
+    a: "Não. O objetivo do Radar B3 é justamente simplificar: nós monitoramos a bolsa durante o pregão e mandamos resumos fáceis de entender no seu celular.",
   },
   {
-    q: "O que acontece se eu mudar de plano durante a avaliação?",
-    a: "A troca é imediata e destrava os módulos quantitativos correspondentes (como Triple Screen, Minervini Fase 2 e Flow.AI) sem perder sua lista de custódia nem seus preços médios.",
+    q: "Posso trocar de plano quando quiser?",
+    a: "Sim. A mudança é imediata e você mantém todos os ativos e alertas de preço que já cadastrou.",
   },
 ];
 
@@ -37,13 +37,13 @@ export function PlansPage() {
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
         <div className="max-w-2xl">
           <p className="text-xs text-muted">
-            ScienceBit Computer · Licenciamento &amp; Capacidade Quantitativa
+            Radar B3 · Escolha o plano ideal para a sua carteira
           </p>
           <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight text-fg sm:text-3xl">
-            Inteligência institucional na palma da mão.
+            Sua carteira acompanhada de perto no WhatsApp.
           </h1>
           <p className="mt-2 text-sm text-muted">
-            Escolha a capacidade de ativos e a profundidade dos modelos quantitativos (IFR, Fibonacci 61,8%, Triple Screen Elder, Minervini SEPA e Flow.AI).
+            Comece gratuitamente ou escolha um plano com mais ativos e alertas personalizados durante o pregão.
           </p>
         </div>
 
@@ -58,7 +58,7 @@ export function PlansPage() {
                 : "text-muted hover:text-fg",
             )}
           >
-            Ciclo Mensal
+            Mensal
           </button>
           <button
             type="button"
@@ -75,7 +75,7 @@ export function PlansPage() {
         </div>
       </header>
 
-      {/* 4 Tier Cards */}
+      {/* Cards de planos */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {SUBSCRIPTION_TIERS.map((tier) => {
           const price = annualBilling ? tier.annualMonthlyBrl : tier.monthlyBrl;
@@ -104,10 +104,10 @@ export function PlansPage() {
                 </p>
                 <p className="mt-0.5 text-xs text-faint">
                   {price === 0
-                    ? "acesso permanente"
+                    ? "grátis para sempre"
                     : annualBilling
-                      ? "por mês no ciclo anual"
-                      : "por mês no ciclo mensal"}
+                      ? "por mês no plano anual"
+                      : "por mês no plano mensal"}
                 </p>
               </div>
 
@@ -125,7 +125,7 @@ export function PlansPage() {
                 disabled={isCurrent}
                 onClick={() => {
                   setActiveTier(tier.id);
-                  toast.success(`Plano ${tier.title} ativado no terminal ScienceBit`);
+                  toast.success(`Plano ${tier.title} selecionado!`);
                 }}
                 className={cn(
                   "mt-5 h-10 rounded-lg text-xs font-bold transition-opacity whitespace-nowrap",
@@ -134,20 +134,20 @@ export function PlansPage() {
                     : "bg-brand text-brand-ink hover:opacity-95",
                 )}
               >
-                {isCurrent ? "Plano Ativo" : `Ativar ${tier.title}`}
+                {isCurrent ? "Plano Atual" : `Escolher ${tier.title}`}
               </button>
             </article>
           );
         })}
       </div>
 
-      {/* Feature Matrix */}
+      {/* Comparativo de recursos */}
       <section className="overflow-x-auto rounded-xl border border-border bg-surface">
         <table className="w-full min-w-[42rem] text-left text-xs">
           <thead className="border-b border-border bg-surface-2 font-mono text-muted">
             <tr>
               <th className="px-4 py-3 font-semibold text-fg">
-                Módulo Quantitativo ScienceBit
+                Recurso / Tipo de Alerta
               </th>
               {SUBSCRIPTION_TIERS.map((tier) => (
                 <th key={tier.id} className="px-3 py-3 font-semibold text-fg">
@@ -159,7 +159,7 @@ export function PlansPage() {
           <tbody className="divide-y divide-border">
             <tr>
               <td className="px-4 py-3 font-semibold text-fg">
-                Capacidade de Custódia &amp; Radar
+                Quantidade de ativos acompanhados
               </td>
               {SUBSCRIPTION_TIERS.map((tier) => (
                 <td
@@ -197,7 +197,7 @@ export function PlansPage() {
         </table>
       </section>
 
-      {/* FAQ */}
+      {/* Perguntas Frequentes */}
       <section className="space-y-2.5">
         {FREQUENT_QUESTIONS.map((item) => (
           <details
@@ -213,9 +213,9 @@ export function PlansPage() {
       </section>
 
       <p className="text-xs text-muted">
-        Deseja testar os novos módulos na sua carteira agora? Volte para o{" "}
+        Pronto para acompanhar sua carteira? Volte para a página{" "}
         <Link to="/home" className="font-bold text-brand hover:underline">
-          Painel Quant
+          Início
         </Link>
         .
       </p>

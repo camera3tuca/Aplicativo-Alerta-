@@ -30,15 +30,15 @@ type QuoteBundle = {
 };
 
 const INDEXES = [
-  { id: "ibov", name: "IBOV", symbol: "^BVSP", format: "number" },
-  { id: "ifix", name: "IFIX", symbol: "IFIX.SA", format: "number" },
-  { id: "spx", name: "S&P 500", symbol: "^GSPC", format: "number" },
-  { id: "usd", name: "Dólar", symbol: "BRL=X", format: "brl" },
-  { id: "btc", name: "Bitcoin", symbol: "BTC-USD", format: "btc" },
+  { id: "ibov", name: "IBOV", symbol: "^BVSP", fallbackSymbol: "BOVA11.SA", format: "number" },
+  { id: "ifix", name: "IFIX", symbol: "IFIX.SA", fallbackSymbol: "XFIX11.SA", format: "number" },
+  { id: "spx", name: "S&P 500", symbol: "^GSPC", fallbackSymbol: "IVVB11.SA", format: "number" },
+  { id: "usd", name: "Dólar", symbol: "BRL=X", fallbackSymbol: "USDBRL=X", format: "brl" },
+  { id: "btc", name: "Bitcoin", symbol: "BTC-USD", fallbackSymbol: "BTC-USD", format: "btc" },
 ] as const;
 
 const cache = new Map<string, { at: number; bundle: QuoteBundle }>();
-const CACHE_MS = 45_000;
+const CACHE_MS = 25_000;
 
 function toYahoo(ticker: string) {
   if (ticker === "BTC" || ticker === "BITCOIN") return "BTC-USD";
@@ -46,52 +46,89 @@ function toYahoo(ticker: string) {
   return `${ticker}.SA`;
 }
 
-function formatIndex(format: (typeof INDEXES)[number]["format"], price: number) {
-  if (format === "brl") return price.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
-  if (format === "btc") {
-    return `US$ ${(price / 1000).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} mil`;
+function formatIndex(
+  format: (typeof INDEXES)[number]["format"],
+  price: number,
+) {
+  if (format === "brl") {
+    return price.toLocaleString("pt-BR", {
+      style: "currency",
+      currency: "BRL",
+    });
   }
-  return price.toLocaleString("pt-BR", { maximumFractionDigits: 0 });
+  if (format === "btc") {
+    return `US$ ${(price / 1000).toLocaleString("pt-BR", {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    })} mil`;
+  }
+  return price.toLocaleString("pt-BR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 }
 
-async function fetchYahoo(symbol: string): Promise<YahooBar | null> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=5d`;
+async function fetchYahooSingleHost(
+  host: string,
+  symbol: string,
+): Promise<YahooBar | null> {
+  const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1mo`;
   try {
     const response = await fetch(url, {
-      headers: { accept: "application/json", "user-agent": "Pulso/1.0" },
-      signal: AbortSignal.timeout(12_000),
+      headers: {
+        accept: "application/json",
+        "user-agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+      },
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as {
-      chart?: { result?: Array<{ meta?: Record<string, unknown>; timestamp?: number[]; indicators?: { quote?: Array<{ close?: Array<number | null> }> } }> };
+      chart?: {
+        result?: Array<{
+          meta?: Record<string, unknown>;
+          timestamp?: number[];
+          indicators?: { quote?: Array<{ close?: Array<number | null> }> };
+        }>;
+      };
     };
     const result = body.chart?.result?.[0];
     const meta = result?.meta;
     const price = Number(meta?.regularMarketPrice);
-    if (!result || !Number.isFinite(price)) return null;
-    const previous = Number(meta?.chartPreviousClose);
-    const reported = Number(meta?.regularMarketChangePercent);
-    const change = Number.isFinite(reported)
-      ? reported
-      : Number.isFinite(previous) && previous !== 0
-        ? ((price - previous) / previous) * 100
-        : 0;
+    if (!result || !Number.isFinite(price) || price <= 0) return null;
+
     const timestamps = result.timestamp ?? [];
     const rawCloses = result.indicators?.quote?.[0]?.close ?? [];
     const closes: number[] = [];
     const sessionTimes: number[] = [];
     timestamps.forEach((time, index) => {
       const close = rawCloses[index];
-      if (typeof close === "number" && Number.isFinite(close)) {
-        closes.push(close);
+      if (typeof close === "number" && Number.isFinite(close) && close > 0) {
+        closes.push(Number(close.toFixed(2)));
         sessionTimes.push(time * 1000);
       }
     });
+
+    const prevCloseFromSeries =
+      closes.length >= 2 ? closes[closes.length - 2] : undefined;
+    const previous = Number(
+      prevCloseFromSeries ??
+        meta?.regularMarketPreviousClose ??
+        meta?.chartPreviousClose,
+    );
+    const reported = Number(meta?.regularMarketChangePercent);
+    const change =
+      Number.isFinite(previous) && previous > 0
+        ? Number((((price - previous) / previous) * 100).toFixed(2))
+        : Number.isFinite(reported)
+          ? Number(reported.toFixed(2))
+          : 0;
+
     const currency = meta?.currency === "USD" ? "USD" : "BRL";
     const name = String(meta?.shortName || meta?.longName || "");
     const time = Number(meta?.regularMarketTime);
     return {
-      price,
+      price: Number(price.toFixed(2)),
       change,
       currency,
       name,
@@ -104,7 +141,28 @@ async function fetchYahoo(symbol: string): Promise<YahooBar | null> {
   }
 }
 
-async function mapPool<T, R>(items: readonly T[], limit: number, task: (item: T) => Promise<R>) {
+async function fetchYahoo(
+  symbol: string,
+  fallbackSymbol?: string,
+): Promise<YahooBar | null> {
+  const primary =
+    (await fetchYahooSingleHost("query1.finance.yahoo.com", symbol)) ??
+    (await fetchYahooSingleHost("query2.finance.yahoo.com", symbol));
+  if (primary) return primary;
+  if (fallbackSymbol && fallbackSymbol !== symbol) {
+    return (
+      (await fetchYahooSingleHost("query1.finance.yahoo.com", fallbackSymbol)) ??
+      (await fetchYahooSingleHost("query2.finance.yahoo.com", fallbackSymbol))
+    );
+  }
+  return null;
+}
+
+async function mapPool<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T) => Promise<R>,
+) {
   const output: R[] = new Array(items.length);
   let cursor = 0;
   async function worker() {
@@ -114,22 +172,37 @@ async function mapPool<T, R>(items: readonly T[], limit: number, task: (item: T)
       output[index] = await task(items[index]!);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, () => worker()),
+  );
   return output;
 }
 
-async function loadBundle(tickers: string[]): Promise<QuoteBundle> {
+async function loadBundle(
+  tickers: string[],
+  forceRefresh = false,
+): Promise<QuoteBundle> {
   const key = tickers.slice().sort().join(",");
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.bundle;
+  if (!forceRefresh && hit && Date.now() - hit.at < CACHE_MS) {
+    return hit.bundle;
+  }
 
   const [bars, indexBars] = await Promise.all([
-    mapPool(tickers, 6, async (ticker) => ({ ticker, bar: await fetchYahoo(toYahoo(ticker)) })),
-    mapPool(INDEXES, 5, async (item) => ({ item, bar: await fetchYahoo(item.symbol) })),
+    mapPool(tickers, 6, async (ticker) => ({
+      ticker,
+      bar: await fetchYahoo(toYahoo(ticker)),
+    })),
+    mapPool(INDEXES, 5, async (item) => ({
+      item,
+      bar: await fetchYahoo(item.symbol, item.fallbackSymbol),
+    })),
   ]);
 
   const quotes: QuotePatch[] = bars
-    .filter((row): row is { ticker: string; bar: YahooBar } => Boolean(row.bar))
+    .filter((row): row is { ticker: string; bar: YahooBar } =>
+      Boolean(row.bar),
+    )
     .map((row) => ({
       ticker: row.ticker,
       price: row.bar.price,
@@ -142,29 +215,39 @@ async function loadBundle(tickers: string[]): Promise<QuoteBundle> {
     }));
 
   const indices: IndexCard[] = indexBars
-    .filter((row): row is { item: (typeof INDEXES)[number]; bar: YahooBar } => Boolean(row.bar))
+    .filter(
+      (row): row is { item: (typeof INDEXES)[number]; bar: YahooBar } =>
+        Boolean(row.bar),
+    )
     .map((row) => ({
       id: row.item.id,
       name: row.item.name,
       value: formatIndex(row.item.format, row.bar.price),
       change: row.bar.change,
+      rawPrice: row.bar.price,
+      closes: row.bar.closes,
+      sessionTimes: row.bar.sessionTimes,
     }));
 
-  const equityTimes = quotes.map((quote) => quote.time).filter((time): time is number => typeof time === "number");
+  const equityTimes = quotes
+    .map((quote) => quote.time)
+    .filter((time): time is number => typeof time === "number");
   const bundle: QuoteBundle = {
     quotes,
     indices,
     fetchedAt: Date.now(),
-    asOf: equityTimes.length > 0 ? Math.min(...equityTimes) : null,
+    asOf: equityTimes.length > 0 ? Math.max(...equityTimes) : Date.now(),
   };
-  if (quotes.length > 0 || indices.length > 0) cache.set(key, { at: Date.now(), bundle });
+  if (quotes.length > 0 || indices.length > 0) {
+    cache.set(key, { at: Date.now(), bundle });
+  }
   return bundle;
 }
 
 export const getQuotes = createServerFn({ method: "POST" })
   .validator((input: unknown) => {
-    const raw = (input as { tickers?: unknown } | null)?.tickers;
-    const tickers = Array.isArray(raw) ? raw : [];
+    const obj = (input as { tickers?: unknown; forceRefresh?: unknown } | null) ?? {};
+    const tickers = Array.isArray(obj.tickers) ? obj.tickers : [];
     const clean = [
       ...new Set(
         tickers
@@ -172,13 +255,41 @@ export const getQuotes = createServerFn({ method: "POST" })
           .filter((item) => /^[A-Z0-9.]{1,12}$/.test(item)),
       ),
     ].slice(0, 40);
-    return { tickers: clean };
+    return {
+      tickers: clean,
+      forceRefresh: Boolean(obj.forceRefresh),
+    };
   })
-  .handler(async ({ data }) => loadBundle(data.tickers));
+  .handler(async ({ data }) => loadBundle(data.tickers, data.forceRefresh));
+
+export async function refreshLiveQuotesNow(tickers: string[]): Promise<{
+  ok: boolean;
+  updatedCount: number;
+}> {
+  markMarketLoading();
+  try {
+    const bundle = await getQuotes({
+      data: { tickers, forceRefresh: true },
+    });
+    if (bundle.quotes.length === 0 && bundle.indices.length === 0) {
+      markMarketError();
+      return { ok: false, updatedCount: 0 };
+    }
+    applyMarketData(bundle);
+    return { ok: true, updatedCount: bundle.quotes.length };
+  } catch {
+    markMarketError();
+    return { ok: false, updatedCount: 0 };
+  }
+}
 
 export function useMarketFeed() {
   const follows = useSentinelStore((state) => state.monitoredTickers);
-  const revision = useSyncExternalStore(subscribeMarket, getMarketRevision, getMarketRevision);
+  const revision = useSyncExternalStore(
+    subscribeMarket,
+    getMarketRevision,
+    getMarketRevision,
+  );
   const key = follows.join(",");
 
   useEffect(() => {
@@ -198,7 +309,7 @@ export function useMarketFeed() {
       }
     }
     void run();
-    const timer = window.setInterval(() => void run(), 60_000);
+    const timer = window.setInterval(() => void run(), 30_000);
     return () => {
       stop = true;
       window.clearInterval(timer);

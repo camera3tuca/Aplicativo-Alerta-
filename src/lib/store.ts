@@ -7,10 +7,8 @@ import {
 import {
   formatBrlCurrency,
   formatInstrumentPrice,
-  formatSignedPct,
 } from "@/lib/format";
 import {
-  computeTechnicalDiagnostic,
   DEFAULT_CUSTODY_TICKERS,
   getInstrumentSnapshot,
 } from "@/lib/market";
@@ -20,6 +18,10 @@ import {
   type SentinelModuleCode,
   type TierCode,
 } from "@/lib/plans";
+import {
+  fetchPortfolioFromDb,
+  savePortfolioToDb,
+} from "@/lib/portfolio-api";
 
 export interface TerminalMessage {
   id: string;
@@ -31,6 +33,9 @@ export interface TerminalMessage {
 type UpgradeModalPrompt = { title: string; description: string } | null;
 
 export interface SentinelWorkspaceState {
+  userUid: string;
+  userEmail: string;
+  idToken: string | null; // Kept in memory only (never persisted to localStorage)
   investorName: string;
   activeTier: TierCode;
   monitoredTickers: string[];
@@ -42,15 +47,29 @@ export interface SentinelWorkspaceState {
   dailyClosingTime: string;
   lastDispatchedSlot: string;
   quietHoursEnabled: boolean;
+  hasCompletedOnboarding: boolean;
+  onboardingModalOpen: boolean;
   terminalHistory: TerminalMessage[];
   upgradePrompt: UpgradeModalPrompt;
   whatsappModalOpen: boolean;
   // Actions
+  setAuthSession: (args: {
+    uid: string;
+    email: string;
+    idToken: string | null;
+    displayName?: string | null;
+  }) => void;
   setInvestorName: (name: string) => void;
   setActiveTier: (tier: TierCode) => void;
-  enrollInstrument: (ticker: string) => "enrolled" | "duplicate" | "capacity_reached" | "invalid_symbol";
+  setMonitoredTickersList: (tickers: string[]) => void;
+  enrollInstrument: (
+    ticker: string,
+  ) => "enrolled" | "duplicate" | "capacity_reached" | "invalid_symbol";
   unenrollInstrument: (ticker: string) => void;
-  updateCustodyPosition: (ticker: string, patch: Partial<CustodyAllocation>) => void;
+  updateCustodyPosition: (
+    ticker: string,
+    patch: Partial<CustodyAllocation>,
+  ) => void;
   setModuleActive: (code: SentinelModuleCode, enabled: boolean) => void;
   setSwingThresholdPct: (pct: number) => void;
   linkWhatsappChannel: (phone: string) => void;
@@ -59,6 +78,15 @@ export interface SentinelWorkspaceState {
   setDailyClosingTime: (timeSlot: string) => void;
   markSlotDispatched: (slotKey: string) => void;
   setQuietHoursEnabled: (enabled: boolean) => void;
+  openOnboardingModal: () => void;
+  closeOnboardingModal: () => void;
+  completeOnboardingAndSave: (args: {
+    investorName: string;
+    whatsappNumber: string;
+    selectedTickers: string[];
+  }) => Promise<boolean>;
+  hydrateFromDatabase: () => Promise<void>;
+  persistToDatabase: () => Promise<void>;
   dispatchTerminalCommand: (rawText: string) => void;
   triggerUpgradePrompt: (title: string, description: string) => void;
   dismissUpgradePrompt: () => void;
@@ -68,32 +96,88 @@ export interface SentinelWorkspaceState {
 }
 
 const DEFAULT_CUSTODY_MAP: Record<string, CustodyAllocation> = {
-  PETR4: { quantity: 400, avgPrice: 37.9, ceilingTarget: 44.5, floorStop: 34.9, notes: "Dividendos + Pullback EMA50" },
-  WEGE3: { quantity: 250, avgPrice: 48.2, ceilingTarget: 58.0, floorStop: 46.5, notes: "Líder Fase 2 Weinstein" },
-  BBAS3: { quantity: 500, avgPrice: 17.2, ceilingTarget: 21.5, floorStop: 15.4, notes: "Reversão Sobrevenda IFR < 30" },
-  VALE3: { quantity: 200, avgPrice: 58.4, ceilingTarget: 66.5, floorStop: 54.0, notes: "Suporte Fibonacci 61,8%" },
-  ITUB4: { quantity: 300, avgPrice: 36.5, ceilingTarget: 43.5, floorStop: 33.9, notes: "Triple Screen Compra" },
-  PRIO3: { quantity: 200, avgPrice: 44.1, ceilingTarget: 68.0, floorStop: 39.5, notes: "Swing Trade Energia" },
-  EMBR3: { quantity: 150, avgPrice: 49.8, ceilingTarget: 64.0, floorStop: 46.0, notes: "Minervini SEPA 8/8" },
-  HGLG11: { quantity: 80, avgPrice: 146.5, ceilingTarget: 164.0, floorStop: 138.0, notes: "Renda Logística Isenta" },
-  MXRF11: { quantity: 1200, avgPrice: 9.65, ceilingTarget: 10.6, floorStop: 9.1, notes: "FII Recebíveis CDI+" },
-  XPML11: { quantity: 100, avgPrice: 104.2, ceilingTarget: 116.0, floorStop: 98.5, notes: "FII Shoppings" },
-  NVDC34: { quantity: 300, avgPrice: 16.4, ceilingTarget: 22.0, floorStop: 14.8, notes: "Exposição Semicondutores IA" },
-  IVVB11: { quantity: 40, avgPrice: 358.0, ceilingTarget: 425.0, floorStop: 340.0, notes: "Hedge Dólar S&P 500" },
+  PETR4: {
+    quantity: 400,
+    avgPrice: 37.9,
+    ceilingTarget: 42.5,
+    floorStop: 34.9,
+    notes: "Dividendos B3",
+  },
+  VALE3: {
+    quantity: 200,
+    avgPrice: 58.4,
+    ceilingTarget: 66.5,
+    floorStop: 54.0,
+    notes: "Mineração B3",
+  },
+  WEGE3: {
+    quantity: 250,
+    avgPrice: 48.2,
+    ceilingTarget: 58.0,
+    floorStop: 46.5,
+    notes: "Bens Industriais",
+  },
+  ITUB4: {
+    quantity: 300,
+    avgPrice: 35.1,
+    ceilingTarget: 40.0,
+    floorStop: 32.9,
+    notes: "Bancos B3",
+  },
+  BBAS3: {
+    quantity: 500,
+    avgPrice: 26.2,
+    ceilingTarget: 30.5,
+    floorStop: 24.4,
+    notes: "Dividendos B3",
+  },
+  HGLG11: {
+    quantity: 80,
+    avgPrice: 156.5,
+    ceilingTarget: 165.0,
+    floorStop: 150.0,
+    notes: "FII Logística",
+  },
+  MXRF11: {
+    quantity: 1200,
+    avgPrice: 9.65,
+    ceilingTarget: 10.5,
+    floorStop: 9.2,
+    notes: "FII Recebíveis",
+  },
+  XPML11: {
+    quantity: 100,
+    avgPrice: 107.2,
+    ceilingTarget: 116.0,
+    floorStop: 101.5,
+    notes: "FII Shoppings",
+  },
+  NVDC34: {
+    quantity: 300,
+    avgPrice: 16.4,
+    ceilingTarget: 22.0,
+    floorStop: 14.8,
+    notes: "BDR Semicondutores",
+  },
 };
 
 const INITIAL_WORKSPACE_VALUES = {
-  investorName: "Mesa ScienceBit",
+  userUid: "wilton-radarb3-default",
+  userEmail: "camera3.tuca@gmail.com",
+  idToken: null as string | null,
+  investorName: "Wilton de P. Soares Jr",
   activeTier: "institucional_desk" as TierCode,
   monitoredTickers: [...DEFAULT_CUSTODY_TICKERS],
   custodyMap: { ...DEFAULT_CUSTODY_MAP },
   activeModules: { ...DEFAULT_ACTIVE_MODULES },
-  swingThresholdPct: 1.5,
+  swingThresholdPct: 2.0,
   whatsappNumber: "+55 62 94263-2021" as string | null,
-  hourlyB3DispatchEnabled: true,
+  hourlyB3DispatchEnabled: false,
   dailyClosingTime: "18:15",
   lastDispatchedSlot: "",
   quietHoursEnabled: true,
+  hasCompletedOnboarding: false,
+  onboardingModalOpen: false,
   terminalHistory: [] as TerminalMessage[],
   upgradePrompt: null as UpgradeModalPrompt,
   whatsappModalOpen: false,
@@ -117,72 +201,56 @@ export function evaluateSentinelCommand(
     .replace(/\p{Diacritic}/gu, "");
 
   if (!normalized) {
-    return "Informe uma instrução para o terminal. Experimente: Scanner, Carteira, Proventos ou Raio-X PETR4.";
+    return "Digite um comando. Exemplo: *Comandos*, *Atualização*, *cotação PETR4*, *tesouro direto* ou *proventos*.";
   }
 
   if (["comandos", "ajuda", "help", "menu"].includes(normalized)) {
     return [
-      "⚡ *Comandos MonitorB3 Sentinel (ScienceBit)*:",
-      "• *Scanner* — Oportunidades em Sobrevenda IFR e Fibonacci 61,8%",
-      "• *Carteira* — Patrimônio em custódia, P&L e bandas de preço",
-      "• *Proventos* — Mapa de dividendos/FIIs e caixa projetado em R$",
-      "• *Raio-X PETR4* — Diagnóstico IFR, Fibonacci, Triple Screen e Graham",
-      "• *Vigiar ELET3* / *Remover ELET3* — Gerencia ativos no radar",
-      "• *Alvo WEGE3 58* / *Stop WEGE3 50* — Calibra bandas de preço",
+      "📱 *Comandos do Radar B3 no WhatsApp*:",
+      "• *Atualização* — Devolve a sua lista de acompanhamento atualizada",
+      "• *cotação PETR4* — Consulta um ativo específico na hora",
+      "• *tesouro direto* — Mostra as taxas atuais do Tesouro Direto",
+      "• *proventos* — Mostra os pagamentos de dividendos e FIIs do mês",
+      "• *adicionar VALE3* / *remover VALE3* — Gerencia sua lista",
+      "• *alerta PETR4 40* — Programa um preço-alvo para o ativo",
+    ].join("\n");
+  }
+
+  if (normalized === "tesouro direto" || normalized === "tesouro") {
+    return [
+      "🏛️ *Taxas do Tesouro Direto · Radar B3*",
+      "• *Prefixado 2029*: 13,85% a.a.",
+      "• *Prefixado 2032*: 14,37% a.a.",
+      "• *Prefixado c/ Juros 2037*: 14,44% a.a.",
+      "• *IPCA+ 2032*: IPCA + 7,48% a.a.",
+      "• *IPCA+ 2040*: IPCA + 7,17% a.a.",
+      "• *IPCA+ 2050*: IPCA + 7,18% a.a.",
     ].join("\n");
   }
 
   if (
-    ["scanner", "setups", "sinais", "oportunidades", "swing", "atualizacao", "resumo"].includes(
-      normalized,
-    )
+    [
+      "atualizacao",
+      "resumo",
+      "lista",
+      "carteira",
+      "custodia",
+      "patrimonio",
+      "ativos",
+    ].includes(normalized)
   ) {
-    const opportunities = state.monitoredTickers
-      .map((t) => {
-        const asset = getInstrumentSnapshot(t);
-        const diag = computeTechnicalDiagnostic(asset);
-        return { asset, diag };
-      })
-      .filter(
-        ({ asset, diag }) =>
-          diag.setupPriority >= 3 || Math.abs(asset.changePct) >= state.swingThresholdPct,
-      )
-      .sort((a, b) => b.diag.setupPriority - a.diag.setupPriority)
-      .slice(0, 6);
-
-    if (opportunities.length === 0) {
-      return `Nenhum setup técnico extremo ou variação acima de ${state.swingThresholdPct.toLocaleString("pt-BR")}% detectado agora.`;
-    }
-    return [
-      "🎯 *Scanner Quantitativo MonitorB3*:",
-      ...opportunities.map(
-        ({ asset, diag }) =>
-          `• *${asset.ticker}* ${formatInstrumentPrice(asset.price, asset.currency)} (${formatSignedPct(asset.changePct)}) · IFR ${asset.rsi14.toFixed(1)} → *${diag.setupTag}*`,
-      ),
-    ].join("\n");
-  }
-
-  if (["carteira", "custodia", "patrimonio", "lista"].includes(normalized)) {
     if (state.monitoredTickers.length === 0) {
-      return "Sua custódia está vazia. Envie Vigiar PETR4 para iniciar.";
+      return "Sua lista está vazia. Envie *adicionar PETR4* para começar.";
     }
-    let totalInvested = 0;
-    let totalMarket = 0;
-    const rows = state.monitoredTickers.slice(0, 7).map((ticker) => {
-      const asset = getInstrumentSnapshot(ticker);
-      const pos = state.custodyMap[ticker];
-      const qty = pos?.quantity ?? 0;
-      const avg = pos?.avgPrice ?? asset.price;
-      const fx = asset.currency === "USD" ? 5.74 : 1;
-      totalInvested += qty * avg * fx;
-      totalMarket += qty * asset.price * fx;
-      const pnlPct = avg > 0 ? ((asset.price - avg) / avg) * 100 : 0;
-      return `• *${asset.ticker}*: ${formatInstrumentPrice(asset.price, asset.currency)} (${formatSignedPct(asset.changePct)}) | Qtd ${qty} · P&L ${formatSignedPct(pnlPct)}`;
+    const assets = state.monitoredTickers.map(getInstrumentSnapshot);
+    const sorted = [...assets].sort((a, b) => b.changePct - a.changePct);
+    const rows = sorted.slice(0, 10).map((asset) => {
+      const dot = asset.changePct >= 0 ? "🟢" : "🔴";
+      const pct = `${asset.changePct >= 0 ? "+" : ""}${asset.changePct.toFixed(2)}%`;
+      return `${dot} ${pct} – *${asset.ticker}* – ${formatInstrumentPrice(asset.price, asset.currency)}`;
     });
-    const totalPnl = totalMarket - totalInvested;
     return [
-      `💼 *Custódia MonitorB3* · Valor: *${formatBrlCurrency(totalMarket)}*`,
-      `Resultado Latente: *${totalPnl >= 0 ? "+" : ""}${formatBrlCurrency(totalPnl)}*`,
+      `📌 *Lista de acompanhamento (${state.monitoredTickers.length} ativos)*`,
       ...rows,
     ].join("\n");
   }
@@ -192,85 +260,103 @@ export function evaluateSentinelCommand(
       .map(getInstrumentSnapshot)
       .filter((a) => Boolean(a.dividendEvent));
     if (payers.length === 0) {
-      return "Nenhum provento provisionado para os ativos atuais da lista.";
+      return "Nenhum dividendo ou rendimento agendado para os ativos atuais da sua lista.";
     }
-    let sumCash = 0;
     const lines = payers.map((a) => {
       const ev = a.dividendEvent!;
-      const qty = state.custodyMap[a.ticker]?.quantity || 100;
-      const cash = qty * ev.amountPerShare;
-      sumCash += cash;
-      return `• *${a.ticker}* (${ev.type}): ${formatBrlCurrency(ev.amountPerShare)}/cota · Data-Com ${ev.exDate} → *${formatBrlCurrency(cash)}* (${qty} un.)`;
+      return `💰 *${a.ticker}* anunciou ${ev.type.toLowerCase()} de *${formatBrlCurrency(ev.amountPerShare)}* por cota/ação — data-com ${ev.exDate}, pagamento ${ev.paymentDate}.`;
     });
-    return [
-      `💰 *Agenda de Proventos* · Total Estimado: *${formatBrlCurrency(sumCash)}*`,
-      ...lines,
-    ].join("\n");
+    return [`📅 *Proventos da sua lista · Radar B3*:`, ...lines].join("\n");
   }
 
-  const enrollMatch = normalized.match(/^(vigiar|adicionar|add)\s+([a-z0-9.]{2,12})$/);
+  const enrollMatch = normalized.match(
+    /^(vigiar|adicionar|add)\s+([a-z0-9.]{2,12})$/,
+  );
   if (enrollMatch?.[2]) {
     const sym = enrollMatch[2].toUpperCase();
     const res = state.enrollInstrument(sym);
-    if (res === "enrolled") return `✅ *${sym}* incluído no radar quantitativo ScienceBit.`;
-    if (res === "duplicate") return `*${sym}* já faz parte do seu radar ativo.`;
+    if (res === "enrolled")
+      return `✅ *${sym}* foi adicionado à sua lista no Radar B3.`;
+    if (res === "duplicate")
+      return `*${sym}* já está na sua lista de acompanhamento.`;
     if (res === "capacity_reached") {
-      return `Limite do plano ${resolveTierSpec(state.activeTier).title} atingido.`;
+      return `Você atingiu o limite do plano ${resolveTierSpec(state.activeTier).title}.`;
     }
     return "Código de ativo inválido.";
   }
 
-  const removeMatch = normalized.match(/^(remover|remove|excluir)\s+([a-z0-9.]{2,12})$/);
+  const removeMatch = normalized.match(
+    /^(remover|remove|excluir)\s+([a-z0-9.]{2,12})$/,
+  );
   if (removeMatch?.[2]) {
     const sym = removeMatch[2].toUpperCase();
-    if (!state.monitoredTickers.includes(sym)) return `${sym} não consta no radar.`;
+    if (!state.monitoredTickers.includes(sym))
+      return `*${sym}* não está na sua lista.`;
     state.unenrollInstrument(sym);
-    return `🗑️ *${sym}* removido do monitoramento.`;
+    return `🗑️ *${sym}* foi removido da sua lista.`;
   }
 
   const targetMatch = normalized.match(
-    /^(alvo|target|teto)\s+([a-z0-9.]{2,12})\s+([0-9]+(?:[.,][0-9]+)?)$/,
+    /^(alerta|alvo|target|teto)\s+([a-z0-9.]{2,12})\s+([0-9]+(?:[.,][0-9]+)?)$/,
   );
   if (targetMatch?.[2] && targetMatch[3]) {
     const sym = targetMatch[2].toUpperCase();
     const price = Number(targetMatch[3].replace(",", "."));
-    if (!state.monitoredTickers.includes(sym)) return `Adicione ${sym} ao radar antes de calibrar o alvo.`;
-    state.updateCustodyPosition(sym, { ceilingTarget: price });
-    return `🎯 Alvo Teto (Take-Profit) de *${sym}* calibrado em *${formatBrlCurrency(price)}*.`;
+    if (!state.monitoredTickers.includes(sym)) {
+      return `Adicione *${sym}* à sua lista antes de criar um alerta de preço.`;
+    }
+    const current = getInstrumentSnapshot(sym).price;
+    if (price >= current) {
+      state.updateCustodyPosition(sym, { ceilingTarget: price });
+      return `🎯 Preço-alvo criado: avisaremos quando *${sym}* chegar a *${formatBrlCurrency(price)}*.`;
+    } else {
+      state.updateCustodyPosition(sym, { floorStop: price });
+      return `🎯 Preço-alvo criado: avisaremos quando *${sym}* cair até *${formatBrlCurrency(price)}*.`;
+    }
   }
 
-  const stopMatch = normalized.match(
-    /^(stop|piso)\s+([a-z0-9.]{2,12})\s+([0-9]+(?:[.,][0-9]+)?)$/,
+  const quoteMatch = normalized.match(
+    /^(cotacao|preco|raio-x|raiox|analise)\s+([a-z0-9.]{2,12})$/,
   );
-  if (stopMatch?.[2] && stopMatch[3]) {
-    const sym = stopMatch[2].toUpperCase();
-    const price = Number(stopMatch[3].replace(",", "."));
-    if (!state.monitoredTickers.includes(sym)) return `Adicione ${sym} ao radar antes de calibrar o stop.`;
-    state.updateCustodyPosition(sym, { floorStop: price });
-    return `🛡️ Stop-Loss Técnico de *${sym}* calibrado em *${formatBrlCurrency(price)}*.`;
+  if (quoteMatch?.[2]) {
+    return buildSingleInstrumentRaioX(quoteMatch[2].toUpperCase());
   }
 
-  const raioXMatch = normalized.match(
-    /^(raio-x|raiox|tecnico|analise|preco|cotacao)\s+([a-z0-9.]{2,12})$/,
-  );
-  if (raioXMatch?.[2]) {
-    return buildSingleInstrumentRaioX(raioXMatch[2].toUpperCase());
-  }
-
-  // If user typed a direct ticker symbol like "PETR4" or "WEGE3"
-  if (/^[a-z]{4}[0-9]{1,2}$/.test(normalized) || ["btc", "nvda"].includes(normalized)) {
+  if (
+    /^[a-z0-9]{4,6}$/.test(normalized) ||
+    ["btc", "nvda"].includes(normalized)
+  ) {
     return buildSingleInstrumentRaioX(normalized.toUpperCase());
   }
 
-  return "Comando não reconhecido. Digite *Comandos* ou experimente *Scanner*, *Carteira*, *Proventos* ou *Raio-X PETR4*.";
+  return "Envie a palavra *Comandos* para ver tudo o que o Radar B3 pode responder (ex.: *Atualização*, *cotação PETR4*, *tesouro direto* ou *proventos*).";
 }
 
 export const useSentinelStore = create<SentinelWorkspaceState>()(
   persist(
     (set, get) => ({
       ...INITIAL_WORKSPACE_VALUES,
-      setInvestorName: (name) => set({ investorName: name.slice(0, 45) }),
+      setAuthSession: ({ uid, email, idToken, displayName }) => {
+        set({
+          userUid: uid,
+          userEmail: email,
+          idToken,
+          investorName: displayName || get().investorName,
+        });
+        void get().hydrateFromDatabase();
+      },
+      setInvestorName: (name) => {
+        set({ investorName: name.slice(0, 45) });
+        void get().persistToDatabase();
+      },
       setActiveTier: (activeTier) => set({ activeTier }),
+      setMonitoredTickersList: (tickers) => {
+        const clean = Array.from(
+          new Set(tickers.map((t) => t.trim().toUpperCase()).filter(Boolean)),
+        );
+        set({ monitoredTickers: clean });
+        void get().persistToDatabase();
+      },
       enrollInstrument: (rawTicker) => {
         const symbol = rawTicker.trim().toUpperCase().replace(/\s+/g, "");
         if (!/^[A-Z0-9.]{2,12}$/.test(symbol)) return "invalid_symbol";
@@ -289,16 +375,21 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
               avgPrice: Number((snap.price * 0.97).toFixed(2)),
               ceilingTarget: Number((snap.price * 1.1).toFixed(2)),
               floorStop: Number((snap.price * 0.93).toFixed(2)),
-              notes: "Monitoramento Técnico B3",
+              notes: "Monitoramento Radar B3",
             },
           },
         });
+        void get().persistToDatabase();
         return "enrolled";
       },
-      unenrollInstrument: (ticker) =>
+      unenrollInstrument: (ticker) => {
         set({
-          monitoredTickers: get().monitoredTickers.filter((item) => item !== ticker),
-        }),
+          monitoredTickers: get().monitoredTickers.filter(
+            (item) => item !== ticker,
+          ),
+        });
+        void get().persistToDatabase();
+      },
       updateCustodyPosition: (ticker, patch) => {
         const current = get().custodyMap[ticker] ?? {
           quantity: 100,
@@ -316,14 +407,120 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
       },
       setModuleActive: (code, enabled) =>
         set({ activeModules: { ...get().activeModules, [code]: enabled } }),
-      setSwingThresholdPct: (swingThresholdPct) => set({ swingThresholdPct }),
-      linkWhatsappChannel: (phone) => set({ whatsappNumber: phone, whatsappModalOpen: false }),
+      setSwingThresholdPct: (swingThresholdPct) => {
+        set({ swingThresholdPct });
+        void get().persistToDatabase();
+      },
+      linkWhatsappChannel: (phone) => {
+        set({ whatsappNumber: phone, whatsappModalOpen: false });
+        void get().persistToDatabase();
+      },
       unlinkWhatsappChannel: () => set({ whatsappNumber: null }),
-      setHourlyB3DispatchEnabled: (hourlyB3DispatchEnabled) =>
-        set({ hourlyB3DispatchEnabled }),
-      setDailyClosingTime: (dailyClosingTime) => set({ dailyClosingTime }),
+      setHourlyB3DispatchEnabled: (hourlyB3DispatchEnabled) => {
+        set({ hourlyB3DispatchEnabled });
+        void get().persistToDatabase();
+      },
+      setDailyClosingTime: (dailyClosingTime) => {
+        set({ dailyClosingTime });
+        void get().persistToDatabase();
+      },
       markSlotDispatched: (lastDispatchedSlot) => set({ lastDispatchedSlot }),
       setQuietHoursEnabled: (quietHoursEnabled) => set({ quietHoursEnabled }),
+      openOnboardingModal: () => set({ onboardingModalOpen: true }),
+      closeOnboardingModal: () => set({ onboardingModalOpen: false }),
+      completeOnboardingAndSave: async ({
+        investorName,
+        whatsappNumber,
+        selectedTickers,
+      }) => {
+        const cleanPhone = whatsappNumber.trim().startsWith("+")
+          ? whatsappNumber.trim()
+          : `+55 ${whatsappNumber.trim()}`;
+        const cleanTickers =
+          selectedTickers.length > 0
+            ? Array.from(
+                new Set(selectedTickers.map((t) => t.trim().toUpperCase())),
+              )
+            : [...DEFAULT_CUSTODY_TICKERS];
+
+        set({
+          investorName: investorName.trim() || "Wilton de P. Soares Jr",
+          whatsappNumber: cleanPhone,
+          monitoredTickers: cleanTickers,
+          hasCompletedOnboarding: true,
+          onboardingModalOpen: false,
+        });
+
+        try {
+          const res = await savePortfolioToDb({
+            data: {
+              idToken: get().idToken,
+              uid: get().userUid,
+              email: get().userEmail,
+              investorName: get().investorName,
+              whatsappNumber: cleanPhone,
+              swingThresholdPct: get().swingThresholdPct,
+              dailyClosingTime: get().dailyClosingTime,
+              hourlyDispatch: get().hourlyB3DispatchEnabled,
+              onboarded: true,
+              monitoredTickers: cleanTickers,
+            },
+          });
+          return res.ok;
+        } catch {
+          return false;
+        }
+      },
+      hydrateFromDatabase: async () => {
+        try {
+          const res = await fetchPortfolioFromDb({
+            data: {
+              idToken: get().idToken,
+              uid: get().userUid,
+              email: get().userEmail,
+            },
+          });
+          if (res.ok && res.profile) {
+            const p = res.profile;
+            if (p.monitoredTickers.length > 0) {
+              set({
+                investorName: p.investorName || get().investorName,
+                whatsappNumber: p.whatsappNumber || get().whatsappNumber,
+                swingThresholdPct: p.swingThresholdPct || get().swingThresholdPct,
+                dailyClosingTime: p.dailyClosingTime || get().dailyClosingTime,
+                hourlyB3DispatchEnabled: p.hourlyDispatch,
+                hasCompletedOnboarding: p.onboarded,
+                monitoredTickers: p.monitoredTickers,
+              });
+            } else {
+              // Seed initial tickers in PostgreSQL if database record has 0 assets yet
+              await get().persistToDatabase();
+            }
+          }
+        } catch {
+          // silently fallback to local store state
+        }
+      },
+      persistToDatabase: async () => {
+        try {
+          await savePortfolioToDb({
+            data: {
+              idToken: get().idToken,
+              uid: get().userUid,
+              email: get().userEmail,
+              investorName: get().investorName,
+              whatsappNumber: get().whatsappNumber ?? "+55 62 94263-2021",
+              swingThresholdPct: get().swingThresholdPct,
+              dailyClosingTime: get().dailyClosingTime,
+              hourlyDispatch: get().hourlyB3DispatchEnabled,
+              onboarded: get().hasCompletedOnboarding,
+              monitoredTickers: get().monitoredTickers,
+            },
+          });
+        } catch {
+          // ignore transient offline errors
+        }
+      },
       dispatchTerminalCommand: (rawText) => {
         const timestamp = currentBrasiliaTime();
         const reply = evaluateSentinelCommand(rawText, get());
@@ -350,23 +547,26 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
       dismissUpgradePrompt: () => set({ upgradePrompt: null }),
       openWhatsappModal: () => set({ whatsappModalOpen: true }),
       closeWhatsappModal: () => set({ whatsappModalOpen: false }),
-      restoreDefaultWorkspace: () =>
+      restoreDefaultWorkspace: () => {
         set({
           ...INITIAL_WORKSPACE_VALUES,
           monitoredTickers: [...DEFAULT_CUSTODY_TICKERS],
           custodyMap: { ...DEFAULT_CUSTODY_MAP },
           activeModules: { ...DEFAULT_ACTIVE_MODULES },
           whatsappNumber: get().whatsappNumber ?? "+55 62 94263-2021",
-          hourlyB3DispatchEnabled: get().hourlyB3DispatchEnabled,
-          dailyClosingTime: get().dailyClosingTime,
-          lastDispatchedSlot: get().lastDispatchedSlot,
+          hasCompletedOnboarding: true,
           terminalHistory: [],
-        }),
+        });
+        void get().persistToDatabase();
+      },
     }),
     {
-      name: "sciencebit-monitorb3-v3",
+      name: "sciencebit-radarb3-v5",
       skipHydration: true,
       partialize: (state) => ({
+        userUid: state.userUid,
+        userEmail: state.userEmail,
+        // IMPORTANT: idToken is deliberately omitted so it is stored ONLY in memory
         investorName: state.investorName,
         activeTier: state.activeTier,
         monitoredTickers: state.monitoredTickers,
@@ -378,6 +578,7 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
         dailyClosingTime: state.dailyClosingTime,
         lastDispatchedSlot: state.lastDispatchedSlot,
         quietHoursEnabled: state.quietHoursEnabled,
+        hasCompletedOnboarding: state.hasCompletedOnboarding,
         terminalHistory: state.terminalHistory,
       }),
     },

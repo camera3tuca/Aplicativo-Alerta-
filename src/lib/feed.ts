@@ -1,5 +1,4 @@
 import {
-  formatBrlCurrency,
   formatInstrumentPrice,
   formatSignedPct,
 } from "@/lib/format";
@@ -15,7 +14,6 @@ import {
 import {
   findModuleSpec,
   isTierAuthorized,
-  resolveTierSpec,
   type SentinelModuleCode,
   type TierCode,
 } from "@/lib/plans";
@@ -132,18 +130,38 @@ export function compileSentinelEnvelopes(params: {
     Boolean(params.activeModules[code]) &&
     isTierAuthorized(params.tier, findModuleSpec(code).requiredTier);
 
-  const envelopes: SentinelEnvelope[] = [
-    {
-      id: "sys-ready",
-      timestamp: "09:55",
-      kind: "system_ready",
-      investorName: params.investorName || "Investidor ScienceBit",
-      tierTitle: resolveTierSpec(params.tier).title,
-      monitoredCount: instruments.length,
-    },
-  ];
+  const envelopes: SentinelEnvelope[] = [];
 
-  // 1. Quantitative Scanner: Oversold Reversion (IFR-14) & Fibonacci 61.8% Golden Zone
+  // 1. Sinal Individual de Alta e de Recuo no Pregão (RadarB3 · ScienceBit Computer)
+  if (isModuleOn("oversold_reversion") || isModuleOn("target_bands")) {
+    const sorted = [...instruments].sort((a, b) => b.changePct - a.changePct);
+    const topRising = sorted.find((a) => a.changePct > 0);
+    const topFalling = [...sorted].reverse().find((a) => a.changePct < 0);
+
+    if (topRising) {
+      envelopes.push({
+        id: `high-${topRising.ticker}`,
+        timestamp: resolveClockLabel("12:06"),
+        kind: "band_breach",
+        asset: topRising,
+        triggerReason: "ALTA",
+        positionPnlBrl: null,
+      });
+    }
+
+    if (topFalling) {
+      envelopes.push({
+        id: `low-${topFalling.ticker}`,
+        timestamp: resolveClockLabel("13:18"),
+        kind: "band_breach",
+        asset: topFalling,
+        triggerReason: "QUEDA",
+        positionPnlBrl: null,
+      });
+    }
+  }
+
+  // 2. Alertas de variação (lista de ativos que ultrapassaram a porcentagem programada)
   if (isModuleOn("oversold_reversion") || isModuleOn("fibonacci_golden")) {
     const signals = instruments
       .map((asset) => {
@@ -151,13 +169,10 @@ export function compileSentinelEnvelopes(params: {
         return { asset, diag };
       })
       .filter(
-        ({ asset, diag }) =>
-          diag.isOversoldReversion ||
-          diag.fibonacciZone === "ZONA_OURO_618" ||
-          Math.abs(asset.changePct) >= params.swingThresholdPct,
+        ({ asset }) => Math.abs(asset.changePct) >= params.swingThresholdPct,
       )
-      .sort((a, b) => b.diag.setupPriority - a.diag.setupPriority)
-      .slice(0, 7)
+      .sort((a, b) => Math.abs(b.asset.changePct) - Math.abs(a.asset.changePct))
+      .slice(0, 6)
       .map(({ asset, diag }) => ({
         ticker: asset.ticker,
         price: asset.price,
@@ -166,85 +181,26 @@ export function compileSentinelEnvelopes(params: {
         rsi14: asset.rsi14,
         stochK: asset.stochK,
         fib618: diag.fib618,
-        setupTag: diag.setupTag,
+        setupTag: asset.changePct >= 0 ? "Alta" : "Queda",
       }));
 
     if (signals.length > 0) {
       envelopes.push({
         id: "quant-scanner",
-        timestamp: resolveClockLabel("11:40"),
+        timestamp: resolveClockLabel("15:24"),
         kind: "quant_scanner",
-        sessionLabel: "Varredura Quantitativa B3",
+        sessionLabel: "Varredura de Oscilação Intradia",
         signals,
       });
     }
   }
 
-  // 2. Elder Triple Screen & Minervini SEPA Trend Template
-  if (isModuleOn("triple_screen") || isModuleOn("minervini_stage")) {
-    const candidate = instruments
-      .map((asset) => ({ asset, diag: computeTechnicalDiagnostic(asset) }))
-      .find(
-        ({ diag }) =>
-          diag.tripleScreen.trigger === "BUY_STOP" ||
-          (diag.weinstein.stage === 2 && diag.weinstein.criteriaMet >= 7),
-      );
-
-    if (candidate) {
-      envelopes.push({
-        id: `triple-${candidate.asset.ticker}`,
-        timestamp: "14:20",
-        kind: "triple_screen_alert",
-        asset: candidate.asset,
-        buyStopPrice: candidate.diag.tripleScreen.buyStopPrice,
-        stopLossPrice: candidate.diag.tripleScreen.stopLossPrice,
-        weinsteinStage: candidate.diag.weinstein.stageLabel,
-        sepaScore: candidate.diag.weinstein.sepaScore,
-      });
-    }
-  }
-
-  // 3. Target Band Breach or Strong Intraday Breakout
-  if (isModuleOn("target_bands")) {
-    const breached = instruments.find((asset) => {
-      const pos = params.custodyMap[asset.ticker];
-      const hitCeiling = pos?.ceilingTarget != null && asset.price >= pos.ceilingTarget;
-      const hitFloor = pos?.floorStop != null && asset.price <= pos.floorStop;
-      return hitCeiling || hitFloor || Math.abs(asset.changePct) >= params.swingThresholdPct;
-    });
-
-    if (breached) {
-      const pos = params.custodyMap[breached.ticker];
-      const hitCeiling = pos?.ceilingTarget != null && breached.price >= pos.ceilingTarget;
-      const hitFloor = pos?.floorStop != null && breached.price <= pos.floorStop;
-      const triggerReason = hitCeiling
-        ? `Atingiu Alvo Teto (${formatInstrumentPrice(pos!.ceilingTarget!, breached.currency)})`
-        : hitFloor
-          ? `Tocou Piso de Stop (${formatInstrumentPrice(pos!.floorStop!, breached.currency)})`
-          : `Rompimento de Banda Intradiária (${formatSignedPct(breached.changePct)})`;
-
-      const positionPnlBrl =
-        pos && pos.quantity > 0 && pos.avgPrice > 0
-          ? Number(((breached.price - pos.avgPrice) * pos.quantity).toFixed(2))
-          : null;
-
-      envelopes.push({
-        id: `breach-${breached.ticker}`,
-        timestamp: resolveClockLabel("15:45"),
-        kind: "band_breach",
-        asset: breached,
-        triggerReason,
-        positionPnlBrl,
-      });
-    }
-  }
-
-  // 4. Dividend & JCP Provision with Automatic Custody Cash Calculation
+  // 3. Aviso de Proventos
   if (isModuleOn("dividend_radar")) {
     const payer = instruments.find((asset) => Boolean(asset.dividendEvent));
     if (payer?.dividendEvent) {
       const pos = params.custodyMap[payer.ticker];
-      const quantity = pos?.quantity && pos.quantity > 0 ? pos.quantity : 200;
+      const quantity = pos?.quantity && pos.quantity > 0 ? pos.quantity : 100;
       const estimatedTotalBrl = Number((quantity * payer.dividendEvent.amountPerShare).toFixed(2));
       envelopes.push({
         id: `div-${payer.ticker}`,
@@ -261,7 +217,7 @@ export function compileSentinelEnvelopes(params: {
     }
   }
 
-  // 5. B3 Closing Ledger
+  // 4. Boletim de Encerramento B3
   if (isModuleOn("b3_closing") && instruments.length > 0) {
     const items: CompactInstrumentLine[] = [...instruments]
       .sort((a, b) => b.changePct - a.changePct)
@@ -271,13 +227,13 @@ export function compileSentinelEnvelopes(params: {
         changePct: asset.changePct,
         price: asset.price,
         currency: asset.currency,
-        setupTag: computeTechnicalDiagnostic(asset).setupTag,
+        setupTag: asset.category,
         rsi14: asset.rsi14,
       }));
 
     envelopes.push({
       id: "closing-ledger",
-      timestamp: resolveClockLabel("17:15"),
+      timestamp: resolveClockLabel("18:15"),
       kind: "closing_ledger",
       dateLabel: resolveDateLabel(),
       portfolioChangePct: computeAveragePortfolioChange(params.monitoredTickers),
@@ -294,44 +250,57 @@ export function compileWhatsappDispatchText(params: {
   swingThresholdPct: number;
 }): string {
   const instruments = params.monitoredTickers.map(getInstrumentSnapshot);
-  const activeSignals = instruments
-    .map((asset) => ({ asset, diag: computeTechnicalDiagnostic(asset) }))
-    .filter(
-      ({ asset, diag }) =>
-        diag.isOversoldReversion ||
-        diag.fibonacciZone === "ZONA_OURO_618" ||
-        Math.abs(asset.changePct) >= params.swingThresholdPct,
-    )
-    .sort((a, b) => b.diag.setupPriority - a.diag.setupPriority)
-    .slice(0, 8);
+  const sorted = [...instruments].sort((a, b) => b.changePct - a.changePct);
+  const dateLabel = resolveDateLabel();
+  const benchmarks = getMacroBenchmarks();
+  const findBm = (id: string) => benchmarks.find((b) => b.id === id);
+  const ibov = findBm("ibov");
+  const ifix = findBm("ifix");
+  const sp500 = findBm("sp500");
+  const usd = findBm("usd");
+  const btc = findBm("btc");
 
-  const header = `*MonitorB3 Sentinel · ScienceBit*\nOperador: ${params.investorName || "Mesa Quant"}`;
-  if (activeSignals.length === 0) {
-    return `${header}\nNenhum ativo rompeu a banda de ${params.swingThresholdPct.toLocaleString("pt-BR")}% ou entrou em sobrevenda crítica nesta janela.`;
-  }
+  const listLines = sorted.slice(0, 12).map((asset) => {
+    const arrow = asset.changePct >= 0 ? "▲" : "▼";
+    const pct = formatSignedPct(asset.changePct);
+    const price = formatInstrumentPrice(asset.price, asset.currency);
+    return `${arrow} *${asset.ticker}*: ${price} (${pct})`;
+  });
 
-  const lines = activeSignals.map(
-    ({ asset, diag }) =>
-      `• *${asset.ticker}* (${formatSignedPct(asset.changePct)}) · ${formatInstrumentPrice(asset.price, asset.currency)} | IFR ${asset.rsi14.toFixed(1)} · ${diag.setupTag}`,
-  );
-  return `${header}\n*Relatório de Sinais Técnicos & Oscilação*\n${lines.join("\n")}`;
+  return [
+    `🐂 *RADARB3 · BOLETIM DE ENCERRAMENTO B3*`,
+    `📅 Sessão: ${dateLabel} · ScienceBit Computer`,
+    "",
+    "🌐 *Termômetro Macro & Índices*",
+    `• *IBOV*: ${ibov?.value ?? "170.284"} pts (${formatSignedPct(ibov?.change ?? -0.25)})`,
+    `• *IFIX*: ${ifix?.value ?? "3.591"} pts (${formatSignedPct(ifix?.change ?? 0.22)})`,
+    `• *S&P 500*: ${sp500?.value ?? "7.297"} pts (${formatSignedPct(sp500?.change ?? -1.47)})`,
+    `• *Dólar Comercial*: ${usd?.value ?? "R$ 5,70"} (${formatSignedPct(usd?.change ?? 2.03)})`,
+    `• *Bitcoin (USD)*: ${btc?.value ?? "$45.600"} (${formatSignedPct(btc?.change ?? -13.63)})`,
+    "",
+    "📊 *Desempenho da sua Carteira B3*",
+    ...listLines,
+    "",
+    "ℹ️ _RadarB3 · ScienceBit Computer — Informações públicas de mercado (B3/CVM). Não constitui recomendação de investimento._",
+  ].join("\n");
 }
 
 export function buildSingleInstrumentRaioX(rawTicker: string): string {
   const asset = getInstrumentSnapshot(rawTicker);
-  const diag = computeTechnicalDiagnostic(asset);
-  const grahamText =
-    diag.grahamFairPrice != null
-      ? `Preço Justo Graham: ${formatBrlCurrency(diag.grahamFairPrice)} (${diag.marginOfSafetyPct! >= 0 ? "+" : ""}${diag.marginOfSafetyPct}% margem)`
-      : `DY 12m: ${asset.dividendYield.toFixed(1)}%`;
+  const isUp = asset.changePct >= 0;
+  const header = isUp
+    ? "🐂 *RADARB3 · SINAL DE ALTA NO PREGÃO*"
+    : "🔻 *RADARB3 · SINAL DE RECUO NO PREGÃO*";
+  const directionLabel = isUp ? "Avanço intradia" : "Retração intradia";
 
   return [
-    `📊 *RAIO-X QUANT · ${asset.ticker}* (${asset.companyName})`,
-    `Cotação: *${formatInstrumentPrice(asset.price, asset.currency)}* (${formatSignedPct(asset.changePct)})`,
-    `Técnico: IFR-14 *${asset.rsi14.toFixed(1)}* · Estocástico *${asset.stochK.toFixed(1)}* · EMA200 *${formatInstrumentPrice(asset.ema200, asset.currency)}*`,
-    `Fibonacci 61,8%: *${formatInstrumentPrice(diag.fib618, asset.currency)}* (${diag.fibonacciZone.replace(/_/g, " ")})`,
-    `Triple Screen: *${diag.tripleScreen.trigger}* (Buy Stop ${formatInstrumentPrice(diag.tripleScreen.buyStopPrice, asset.currency)} | Stop ${formatInstrumentPrice(diag.tripleScreen.stopLossPrice, asset.currency)})`,
-    `${diag.weinstein.stageLabel} · ${grahamText}`,
+    header,
+    `Ativo: *${asset.ticker}* (${asset.companyName})`,
+    "",
+    `• *Cotação atual*: ${formatInstrumentPrice(asset.price, asset.currency)}`,
+    `• *Oscilação no pregão*: ${formatSignedPct(asset.changePct)} (${directionLabel})`,
+    "",
+    "ℹ️ _RadarB3 · ScienceBit Computer — Dados informativos de mercado (não é recomendação de investimento)._",
   ].join("\n");
 }
 

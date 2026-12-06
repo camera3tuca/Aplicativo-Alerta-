@@ -1,5 +1,63 @@
 import { cn } from "@/lib/cn";
 
+export function ScienceBitLogo({ className }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 380 112"
+      fill="none"
+      aria-label="ScienceBit Computer"
+      className={cn("h-7 w-auto shrink-0 select-none", className)}
+    >
+      {/* Line 1: Science (white #ffffff) + Bit (emerald brand green #10b981) */}
+      <text
+        x="190"
+        y="64"
+        textAnchor="middle"
+        fontFamily="'Plus Jakarta Sans', 'Inter', system-ui, sans-serif"
+        fontSize="68"
+        fontWeight="800"
+        letterSpacing="-1.4"
+      >
+        <tspan fill="#ffffff">Science</tspan>
+        <tspan fill="#10b981">Bit</tspan>
+      </text>
+
+      {/* Line 2: ─── C O M P U T E R ─── in the RadarB3 palette */}
+      <line
+        x1="18"
+        y1="94"
+        x2="86"
+        y2="94"
+        stroke="#10b981"
+        strokeWidth="6"
+        strokeLinecap="round"
+      />
+      <text
+        x="195"
+        y="100"
+        textAnchor="middle"
+        fontFamily="'Plus Jakarta Sans', 'Inter', system-ui, sans-serif"
+        fontSize="16"
+        fontWeight="800"
+        letterSpacing="10"
+        fill="#c7dbef"
+      >
+        COMPUTER
+      </text>
+      <line
+        x1="294"
+        y1="94"
+        x2="362"
+        y2="94"
+        stroke="#10b981"
+        strokeWidth="6"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function Logo({
   className,
   compact = false,
@@ -9,24 +67,31 @@ export function Logo({
 }) {
   return (
     <div className={cn("inline-flex items-center gap-3 text-fg", className)}>
-      <img
-        src="/icon.svg"
-        alt="MonitorB3 Sentinel — ScienceBit"
-        referrerPolicy="no-referrer"
-        className="size-10 shrink-0 rounded-xl border border-border-2 bg-surface-2 object-cover shadow-sm"
-      />
-      <div className="flex flex-col justify-center leading-tight">
+      <div className="size-11 shrink-0 overflow-hidden rounded-xl border border-border-2 bg-[#041122] shadow-sm">
         <img
-          src={compact ? "/sciencebit-compact.svg" : "/sciencebit-logo.svg"}
-          alt="ScienceBit Computer"
+          src="/src/assets/images/radarb3_bull_icon_1796425988491.jpg"
+          alt="RadarB3 — Touro B3 e WhatsApp"
           referrerPolicy="no-referrer"
-          className="h-4 w-auto object-contain object-left"
+          className="size-full scale-[1.16] object-cover"
         />
-        <span className="mt-0.5 text-sm font-extrabold tracking-tight text-fg whitespace-nowrap">
-          Monitor<span className="text-brand">B3</span>{" "}
-          <span className="font-semibold text-muted">Sentinel</span>
-        </span>
       </div>
+
+      {compact ? (
+        <div className="flex items-center gap-2.5 leading-none">
+          <span className="text-lg font-extrabold tracking-tight text-fg whitespace-nowrap">
+            Radar<span className="text-brand">B3</span>
+          </span>
+          <span className="h-4 w-px bg-border-2" />
+          <ScienceBitLogo className="h-6" />
+        </div>
+      ) : (
+        <div className="flex flex-col justify-center gap-0.5 leading-none">
+          <span className="text-lg font-extrabold tracking-tight text-fg whitespace-nowrap">
+            Radar<span className="text-brand">B3</span>
+          </span>
+          <ScienceBitLogo className="h-6 -ml-0.5" />
+        </div>
+      )}
     </div>
   );
 }

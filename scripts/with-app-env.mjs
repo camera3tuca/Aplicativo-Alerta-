@@ -20,7 +20,7 @@
  * `process.env`, which is why the merge has to happen before Vite starts.
  */
 import { spawn } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,7 +121,28 @@ function main(argv) {
     process.exit(127);
   });
   child.on("exit", (code, signal) => {
-    process.exit(exitStatusFromChild(code, signal));
+    const status = exitStatusFromChild(code, signal);
+    if (status === 0 && command === "vite" && args[0] === "build") {
+      try {
+        const root = projectRoot();
+        const nitroIndex = join(root, "dist/server/index.mjs");
+        if (existsSync(nitroIndex)) {
+          writeFileSync(
+            join(root, "dist/server/server.mjs"),
+            [
+              'process.env.NITRO_HOST = process.env.NITRO_HOST || "0.0.0.0";',
+              'process.env.NITRO_PORT = process.env.PORT || process.env.NITRO_PORT || "3000";',
+              'await import("./index.mjs");',
+              "",
+            ].join("\n"),
+            "utf8",
+          );
+        }
+      } catch {
+        // ignore post-build helper write error
+      }
+    }
+    process.exit(status);
   });
 }
 

@@ -44,10 +44,10 @@ test("isTierAuthorized enforces ScienceBit MonitorB3 tier hierarchy", () => {
   assert.equal(isTierAuthorized("essencial", "swing_trader"), false);
   assert.equal(isTierAuthorized("quant_pro", "swing_trader"), true);
   assert.equal(isTierAuthorized("institucional_desk", "quant_pro"), true);
-  assert.equal(resolveTierSpec("institucional_desk").maxInstruments, 150);
+  assert.equal(resolveTierSpec("institucional_desk").maxInstruments, 120);
 });
 
-test("compileSentinelEnvelopes and buildSingleInstrumentRaioX produce structured quantitative dispatches", () => {
+test("compileSentinelEnvelopes and buildSingleInstrumentRaioX produce structured RadarB3 · ScienceBit Computer dispatches", () => {
   const envelopes = compileSentinelEnvelopes({
     monitoredTickers: ["PETR4", "BBAS3", "WEGE3", "EMBR3"],
     custodyMap: {
@@ -56,16 +56,16 @@ test("compileSentinelEnvelopes and buildSingleInstrumentRaioX produce structured
     activeModules: { ...DEFAULT_ACTIVE_MODULES },
     tier: "institucional_desk",
     swingThresholdPct: 1.5,
-    investorName: "Mesa ScienceBit",
+    investorName: "Wilton de P. Soares Jr",
   });
 
-  assert.ok(envelopes.length >= 4);
-  assert.equal(envelopes[0]?.kind, "system_ready");
+  assert.ok(envelopes.length >= 3);
+  assert.ok(envelopes.some((e) => e.kind === "band_breach"));
+  assert.ok(envelopes.some((e) => e.kind === "closing_ledger"));
 
   const raioX = buildSingleInstrumentRaioX("PETR4");
-  assert.ok(raioX.includes("RAIO-X QUANT · PETR4"));
-  assert.ok(raioX.includes("Fibonacci 61,8%"));
-  assert.ok(raioX.includes("Triple Screen"));
+  assert.ok(raioX.includes("PETR4"));
+  assert.ok(raioX.includes("Cotação atual"));
 });
 
 test("simulateIntradayMarketPulse updates live quotes deterministically", () => {

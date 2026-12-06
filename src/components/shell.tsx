@@ -1,30 +1,35 @@
 import { useEffect, useState } from "react";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
+import { onAuthStateChanged, signInWithPopup } from "firebase/auth";
 import {
-  Activity,
-  BellRing,
-  BookOpen,
-  ExternalLink,
-  Layers,
-  LayoutDashboard,
+  Check,
+  HelpCircle,
+  Home,
+  LogIn,
   MessageSquareShare,
+  Plus,
+  Search,
+  Settings,
+  TrendingUp,
+  UserCheck,
 } from "lucide-react";
 import { toast, Toaster } from "sonner";
 import { Logo } from "@/components/logo";
 import { DialogModal } from "@/components/bits";
 import { cn } from "@/lib/cn";
 import { compileWhatsappDispatchText } from "@/lib/feed";
+import { auth, googleAuthProvider } from "@/lib/firebase";
+import { B3_UNIVERSE } from "@/lib/market";
 import { resolveTierSpec } from "@/lib/plans";
 import { useMarketFeed } from "@/lib/quotes";
 import { useSentinelStore } from "@/lib/store";
 import { sendWhatsapp } from "@/lib/whatsapp";
 
 const NAVIGATION_ITEMS = [
-  { to: "/home", label: "Painel Quant", icon: LayoutDashboard },
-  { to: "/ativos", label: "Custódia & Scanner", icon: Activity },
-  { to: "/configuracao", label: "Motor Sentinela", icon: BellRing },
-  { to: "/planos", label: "Planos & Limites", icon: Layers },
-  { to: "/como-funciona", label: "Metodologia B3", icon: BookOpen },
+  { to: "/home", label: "Painel B3", icon: Home },
+  { to: "/ativos", label: "Minha Carteira", icon: TrendingUp },
+  { to: "/como-funciona", label: "Guia RadarB3", icon: HelpCircle },
+  { to: "/configuracao", label: "Alertas & Conta", icon: Settings },
 ] as const;
 
 function isRouteActive(pathname: string, target: string) {
@@ -33,33 +38,78 @@ function isRouteActive(pathname: string, target: string) {
 }
 
 export function Shell() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const pathname = useRouterState({
+    select: (state) => state.location.pathname,
+  });
   const activeTier = useSentinelStore((state) => state.activeTier);
   const investorName = useSentinelStore((state) => state.investorName);
   const monitoredTickers = useSentinelStore((state) => state.monitoredTickers);
-  const swingThresholdPct = useSentinelStore((state) => state.swingThresholdPct);
+  const swingThresholdPct = useSentinelStore(
+    (state) => state.swingThresholdPct,
+  );
   const whatsappNumber = useSentinelStore((state) => state.whatsappNumber);
   const hourlyB3DispatchEnabled = useSentinelStore(
     (state) => state.hourlyB3DispatchEnabled,
   );
   const dailyClosingTime = useSentinelStore((state) => state.dailyClosingTime);
-  const lastDispatchedSlot = useSentinelStore((state) => state.lastDispatchedSlot);
-  const markSlotDispatched = useSentinelStore((state) => state.markSlotDispatched);
+  const lastDispatchedSlot = useSentinelStore(
+    (state) => state.lastDispatchedSlot,
+  );
+  const markSlotDispatched = useSentinelStore(
+    (state) => state.markSlotDispatched,
+  );
   const upgradePrompt = useSentinelStore((state) => state.upgradePrompt);
-  const dismissUpgradePrompt = useSentinelStore((state) => state.dismissUpgradePrompt);
-  const whatsappModalOpen = useSentinelStore((state) => state.whatsappModalOpen);
-  const openWhatsappModal = useSentinelStore((state) => state.openWhatsappModal);
-  const closeWhatsappModal = useSentinelStore((state) => state.closeWhatsappModal);
-  const linkWhatsappChannel = useSentinelStore((state) => state.linkWhatsappChannel);
+  const dismissUpgradePrompt = useSentinelStore(
+    (state) => state.dismissUpgradePrompt,
+  );
+  const whatsappModalOpen = useSentinelStore(
+    (state) => state.whatsappModalOpen,
+  );
+  const openWhatsappModal = useSentinelStore(
+    (state) => state.openWhatsappModal,
+  );
+  const closeWhatsappModal = useSentinelStore(
+    (state) => state.closeWhatsappModal,
+  );
+  const linkWhatsappChannel = useSentinelStore(
+    (state) => state.linkWhatsappChannel,
+  );
+  const onboardingModalOpen = useSentinelStore(
+    (state) => state.onboardingModalOpen,
+  );
+  const openOnboardingModal = useSentinelStore(
+    (state) => state.openOnboardingModal,
+  );
+  const closeOnboardingModal = useSentinelStore(
+    (state) => state.closeOnboardingModal,
+  );
+  const hydrateFromDatabase = useSentinelStore(
+    (state) => state.hydrateFromDatabase,
+  );
+  const setAuthSession = useSentinelStore((state) => state.setAuthSession);
 
   useMarketFeed();
   const tierSpec = resolveTierSpec(activeTier);
 
   useEffect(() => {
     void useSentinelStore.persist.rehydrate();
-  }, []);
+    void hydrateFromDatabase();
 
-  // Agendador Automático do Pregão B3 (A cada 1h das 10h às 17h + Boletim Diário de Fechamento)
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        const token = await user.getIdToken().catch(() => null);
+        setAuthSession({
+          uid: user.uid,
+          email: user.email ?? "camera3.tuca@gmail.com",
+          idToken: token,
+          displayName: user.displayName,
+        });
+      }
+    });
+    return () => unsubscribe();
+  }, [hydrateFromDatabase, setAuthSession]);
+
+  // Agendador Automático do Pregão B3 (A cada 1h das 10h às 17h + Resumo Diário de Fechamento)
   useEffect(() => {
     if (!whatsappNumber) return;
 
@@ -79,7 +129,11 @@ export function Shell() {
       const getPart = (type: string) =>
         parts.find((p) => p.type === type)?.value ?? "";
       const weekday = getPart("weekday").toLowerCase();
-      if (weekday.startsWith("sáb") || weekday.startsWith("sab") || weekday.startsWith("dom")) {
+      if (
+        weekday.startsWith("sáb") ||
+        weekday.startsWith("sab") ||
+        weekday.startsWith("dom")
+      ) {
         return;
       }
 
@@ -96,7 +150,10 @@ export function Shell() {
         minuteNum === 0;
       const isDailyClosingSlot = hhmm === dailyClosingTime;
 
-      if ((isHourlyPregaoSlot || isDailyClosingSlot) && lastDispatchedSlot !== slotKey) {
+      if (
+        (isHourlyPregaoSlot || isDailyClosingSlot) &&
+        lastDispatchedSlot !== slotKey
+      ) {
         markSlotDispatched(slotKey);
         void sendWhatsapp({
           data: {
@@ -109,7 +166,9 @@ export function Shell() {
           },
         }).then((res) => {
           if (res.ok) {
-            toast.success(`Disparo automático B3 (${hhmm} BRT) enviado via Twilio!`);
+            toast.success(
+              `Fechamento automático RadarB3 (${hhmm} BRT) enviado para o WhatsApp!`,
+            );
           }
         });
       }
@@ -133,18 +192,12 @@ export function Shell() {
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-border bg-surface md:flex">
         <div className="border-b border-border px-5 py-4">
           <Logo />
-          <a
-            href="https://sciencebit.com.br"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="mt-2 inline-flex items-center gap-1 text-xs text-muted hover:text-brand transition-colors"
-          >
-            <span>ScienceBit Computer</span>
-            <ExternalLink className="size-3" />
-          </a>
         </div>
 
-        <nav className="flex flex-1 flex-col gap-1 px-3 py-4" aria-label="Navegação Principal">
+        <nav
+          className="flex flex-1 flex-col gap-1 px-3 py-4"
+          aria-label="Navegação Principal"
+        >
           {NAVIGATION_ITEMS.map((item) => {
             const active = isRouteActive(pathname, item.to);
             const Icon = item.icon;
@@ -153,79 +206,117 @@ export function Shell() {
                 key={item.to}
                 to={item.to}
                 className={cn(
-                  "flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors whitespace-nowrap",
+                  "flex h-11 items-center gap-3 rounded-xl px-3.5 text-sm font-medium transition-colors whitespace-nowrap",
                   active
-                    ? "bg-brand/15 text-brand font-semibold"
+                    ? "bg-brand/15 text-brand font-bold"
                     : "text-muted hover:bg-surface-2 hover:text-fg",
                 )}
               >
-                <Icon className="size-4 shrink-0" />
+                <Icon className="size-4.5 shrink-0" />
                 <span>{item.label}</span>
               </Link>
             );
           })}
         </nav>
 
-        <div className="space-y-3 border-t border-border p-4">
+        <div className="space-y-2.5 border-t border-border p-4">
+          <button
+            type="button"
+            onClick={openOnboardingModal}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-3 py-2.5 text-xs font-extrabold text-brand-ink hover:opacity-95 transition-opacity"
+          >
+            <UserCheck className="size-4 shrink-0" />
+            <span>Cadastro WhatsApp & Ações</span>
+          </button>
+
           <button
             type="button"
             onClick={openWhatsappModal}
-            className="flex w-full items-center gap-2.5 rounded-lg border border-border-2 bg-surface-2 px-3 py-2.5 text-left text-sm hover:border-brand transition-colors"
+            className="flex w-full items-center gap-2.5 rounded-xl border border-border-2 bg-surface-2 px-3 py-2.5 text-left text-sm hover:border-brand transition-colors"
           >
             <MessageSquareShare className="size-4 shrink-0 text-brand" />
             <span className="min-w-0 flex-1">
-              <span className="block font-semibold text-fg">
-                {whatsappNumber ? "Canal WhatsApp Ativo" : "Vincular WhatsApp"}
+              <span className="block text-xs font-bold text-fg">
+                {whatsappNumber ? "WhatsApp Conectado" : "Conectar WhatsApp"}
               </span>
               <span className="block truncate font-mono text-xs text-muted">
-                {whatsappNumber ?? "Configurar destino"}
+                {whatsappNumber ?? "Receber alertas no celular"}
               </span>
             </span>
           </button>
 
-          <div className="px-1 text-xs text-muted font-mono tabular-nums">
-            <span>{tierSpec.title}</span>
-            <span aria-hidden="true"> · </span>
+          <div className="flex items-center justify-between px-1 text-xs text-muted font-mono tabular-nums">
+            <span>Plano Private</span>
             <span>
               {monitoredTickers.length}/{tierSpec.maxInstruments} ativos
             </span>
-          </div>
-
-          <div className="flex items-center gap-3 px-1 text-xs text-faint">
-            <Link to="/termos" className="hover:text-fg transition-colors">
-              Termos
-            </Link>
-            <span aria-hidden="true">·</span>
-            <Link to="/politica" className="hover:text-fg transition-colors">
-              Privacidade
-            </Link>
           </div>
         </div>
       </aside>
 
       {/* Main Content Container */}
       <div className="md:pl-64">
-        <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-surface/95 px-4 py-2.5 backdrop-blur md:hidden">
+        <header className="sticky top-0 z-20 flex items-center justify-between border-b border-border bg-bg/95 px-4 py-3 backdrop-blur md:hidden">
           <Logo compact />
-          <button
-            type="button"
-            onClick={openWhatsappModal}
-            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-border-2 bg-surface-2 px-3 text-xs font-semibold text-brand"
-            aria-label="Configurar canal WhatsApp"
-          >
-            <MessageSquareShare className="size-4" />
-            <span>WhatsApp</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openOnboardingModal}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-xs font-extrabold text-brand-ink"
+            >
+              <UserCheck className="size-3.5" />
+              <span>Cadastro</span>
+            </button>
+          </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl px-4 pb-24 pt-5 md:px-8 md:pb-12 md:pt-7">
+        <main className="mx-auto w-full max-w-6xl px-4 pb-8 pt-5 md:px-8 md:pb-8 md:pt-7">
           <Outlet />
         </main>
+
+        {/* Rodapé de Direitos Autorais e Aviso Legal / Isenção de Recomendação de Investimento */}
+        <footer className="border-t border-border bg-surface/80 px-4 pb-24 pt-6 md:px-8 md:pb-8">
+          <div className="mx-auto flex w-full max-w-6xl flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <Logo />
+              <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-muted">
+                <Link to="/planos" className="hover:text-brand transition-colors">
+                  Planos
+                </Link>
+                <Link to="/termos" className="hover:text-brand transition-colors">
+                  Termos de Uso
+                </Link>
+                <Link
+                  to="/politica"
+                  className="hover:text-brand transition-colors"
+                >
+                  Política de Privacidade
+                </Link>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-border-2 bg-surface-2 px-4 py-3 text-xs leading-relaxed text-muted">
+              <strong className="text-fg">
+                Aviso importante — Informações de mercado (não constitui recomendação de investimento):
+              </strong>{" "}
+              O <strong className="text-fg">RadarB3</strong> é uma ferramenta tecnológica de caráter estritamente informativo e educacional que consolida cotações, variações, eventos corporativos e dados públicos de mercado (B3, CVM e Tesouro Direto). Nenhuma informação, alerta ou mensagem exibida na plataforma ou enviada via WhatsApp constitui recomendação, indicação, oferta ou aconselhamento de compra, venda ou manutenção de ações, fundos imobiliários, BDRs ou quaisquer outros ativos financeiros. Decisões de investimento são de responsabilidade exclusiva do investidor.
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-faint">
+              <p>
+                © {new Date().getFullYear()} <strong className="text-muted">RadarB3 · ScienceBit Computer</strong>. Todos os direitos reservados.
+              </p>
+              <p className="font-mono text-[11px]">
+                Tecnologia e Monitoramento de Dados de Mercado · ScienceBit Computer
+              </p>
+            </div>
+          </div>
+        </footer>
       </div>
 
-      {/* Mobile Bottom Navigation (<= 15% viewport height) */}
+      {/* Mobile Bottom Navigation — RadarB3 · ScienceBit Computer */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-border bg-surface md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-border bg-surface/95 backdrop-blur md:hidden"
         aria-label="Navegação Mobile"
       >
         {NAVIGATION_ITEMS.map((item) => {
@@ -236,12 +327,15 @@ export function Shell() {
               key={item.to}
               to={item.to}
               className={cn(
-                "flex h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium whitespace-nowrap",
-                active ? "text-brand font-semibold" : "text-muted",
+                "relative flex h-15 flex-col items-center justify-center gap-1 text-[11px] font-medium whitespace-nowrap",
+                active ? "text-brand font-bold" : "text-muted",
               )}
             >
-              <Icon className="size-4" />
-              <span className="truncate max-w-[4.5rem]">{item.label.split(" ")[0]}</span>
+              {active ? (
+                <span className="absolute top-0 h-0.5 w-6 rounded-full bg-brand" />
+              ) : null}
+              <Icon className="size-4.5" />
+              <span>{item.label}</span>
             </Link>
           );
         })}
@@ -253,24 +347,32 @@ export function Shell() {
         title={upgradePrompt?.title ?? ""}
         onClose={dismissUpgradePrompt}
       >
-        <p className="text-sm leading-relaxed text-muted">{upgradePrompt?.description}</p>
+        <p className="text-sm leading-relaxed text-muted">
+          {upgradePrompt?.description}
+        </p>
         <div className="mt-5 flex flex-col gap-2 sm:flex-row">
           <Link
             to="/planos"
             onClick={dismissUpgradePrompt}
             className="inline-flex h-11 items-center justify-center rounded-lg bg-brand px-4 text-sm font-bold text-brand-ink"
           >
-            Conhecer planos ScienceBit
+            Ver planos do RadarB3
           </Link>
           <button
             type="button"
             onClick={dismissUpgradePrompt}
             className="inline-flex h-11 items-center justify-center rounded-lg border border-border-2 px-4 text-sm text-muted hover:text-fg"
           >
-            Manter plano atual
+            Agora não
           </button>
         </div>
       </DialogModal>
+
+      {/* Initial Registration & Asset Selection Modal (Persisted in Cloud SQL PostgreSQL) */}
+      <OnboardingRegistrationModal
+        open={onboardingModalOpen}
+        onClose={closeOnboardingModal}
+      />
 
       {/* WhatsApp Channel Connection Modal */}
       <WhatsappChannelModal
@@ -279,12 +381,259 @@ export function Shell() {
         onClose={closeWhatsappModal}
         onLink={(formattedPhone) => {
           linkWhatsappChannel(formattedPhone);
-          toast.success("Canal WhatsApp vinculado ao MonitorB3 Sentinel.");
+          toast.success("WhatsApp salvo no banco de dados do RadarB3!");
         }}
       />
 
       <Toaster theme="dark" position="top-center" />
     </div>
+  );
+}
+
+function OnboardingRegistrationModal({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  const investorName = useSentinelStore((state) => state.investorName);
+  const whatsappNumber = useSentinelStore((state) => state.whatsappNumber);
+  const monitoredTickers = useSentinelStore((state) => state.monitoredTickers);
+  const userEmail = useSentinelStore((state) => state.userEmail);
+  const completeOnboardingAndSave = useSentinelStore(
+    (state) => state.completeOnboardingAndSave,
+  );
+  const setAuthSession = useSentinelStore((state) => state.setAuthSession);
+
+  const [draftName, setDraftName] = useState(investorName);
+  const [draftPhone, setDraftPhone] = useState(
+    (whatsappNumber ?? "62 94263-2021").replace(/^\+55\s*/, ""),
+  );
+  const [selectedTickers, setSelectedTickers] =
+    useState<string[]>(monitoredTickers);
+  const [searchFilter, setSearchFilter] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setDraftName(investorName);
+      setDraftPhone(
+        (whatsappNumber ?? "62 94263-2021").replace(/^\+55\s*/, ""),
+      );
+      setSelectedTickers(monitoredTickers);
+    }
+  }, [open, investorName, whatsappNumber, monitoredTickers]);
+
+  function toggleTicker(ticker: string) {
+    setSelectedTickers((prev) =>
+      prev.includes(ticker)
+        ? prev.filter((t) => t !== ticker)
+        : [...prev, ticker],
+    );
+  }
+
+  async function handleGoogleLogin() {
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      const token = await cred.user.getIdToken();
+      setAuthSession({
+        uid: cred.user.uid,
+        email: cred.user.email ?? userEmail,
+        idToken: token,
+        displayName: cred.user.displayName,
+      });
+      if (cred.user.displayName) {
+        setDraftName(cred.user.displayName);
+      }
+      toast.success(`Conta Google vinculada (${cred.user.email})!`);
+    } catch {
+      toast.error(
+        "Não foi possível abrir o pop-up do Google agora. Você pode salvar direto com seu WhatsApp abaixo.",
+      );
+    }
+  }
+
+  const filteredUniverse = B3_UNIVERSE.filter((item) => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.ticker.toLowerCase().includes(q) ||
+      item.companyName.toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <DialogModal
+      open={open}
+      title="Cadastro no RadarB3 · WhatsApp e Ações"
+      onClose={onClose}
+    >
+      <form
+        className="space-y-4"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const digits = draftPhone.replace(/\D/g, "");
+          if (digits.length < 10 || digits.length > 13) {
+            toast.error("Informe um WhatsApp válido com DDD (ex.: 62 94263-2021).");
+            return;
+          }
+          if (selectedTickers.length === 0) {
+            toast.error("Selecione pelo menos 1 ação ou ativo para acompanhar.");
+            return;
+          }
+          setSaving(true);
+          try {
+            const ok = await completeOnboardingAndSave({
+              investorName: draftName,
+              whatsappNumber: draftPhone,
+              selectedTickers,
+            });
+            if (ok) {
+              toast.success(
+                `Cadastro salvo no banco PostgreSQL com ${selectedTickers.length} ativos monitorados!`,
+              );
+            } else {
+              toast.success(
+                `Lista atualizada com ${selectedTickers.length} ativos monitorados!`,
+              );
+            }
+          } finally {
+            setSaving(false);
+          }
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-2 bg-surface-2 px-3.5 py-2.5">
+          <div className="text-xs">
+            <span className="text-muted">E-mail vinculado: </span>
+            <strong className="font-mono text-fg">{userEmail}</strong>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleGoogleLogin()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-2 bg-surface px-2.5 text-xs font-semibold text-fg hover:border-brand"
+          >
+            <LogIn className="size-3.5 text-brand" />
+            <span>Vincular Google</span>
+          </button>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-xs">
+            <span className="mb-1 block font-bold text-fg">Seu nome</span>
+            <input
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              placeholder="Ex.: Wilton de P. Soares Jr"
+              className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 text-sm text-fg outline-none focus:border-brand"
+            />
+          </label>
+
+          <label className="block text-xs">
+            <span className="mb-1 block font-bold text-fg">
+              Número do WhatsApp (com DDD)
+            </span>
+            <input
+              value={draftPhone}
+              onChange={(e) => setDraftPhone(e.target.value)}
+              inputMode="tel"
+              placeholder="62 94263-2021"
+              className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
+            />
+          </label>
+        </div>
+
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-bold text-fg">
+              Selecione as ações, FIIs e BDRs que quer acompanhar (
+              {selectedTickers.length} selecionados)
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setSelectedTickers(B3_UNIVERSE.slice(0, 12).map((i) => i.ticker))
+              }
+              className="text-xs font-semibold text-brand hover:underline"
+            >
+              Selecionar principais
+            </button>
+          </div>
+
+          <label className="mb-2.5 flex h-9 items-center gap-2 rounded-lg border border-border-2 bg-surface-2 px-3">
+            <Search className="size-3.5 text-muted" />
+            <input
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder="Filtrar ativo (ex.: PETR4, VALE3, HGLG11, NVDC34...)"
+              className="w-full bg-transparent text-xs text-fg outline-none"
+            />
+          </label>
+
+          <div className="grid max-h-52 grid-cols-2 gap-1.5 overflow-y-auto rounded-xl border border-border bg-surface-2 p-2 sm:grid-cols-3">
+            {filteredUniverse.map((asset) => {
+              const isSelected = selectedTickers.includes(asset.ticker);
+              return (
+                <button
+                  key={asset.ticker}
+                  type="button"
+                  onClick={() => toggleTicker(asset.ticker)}
+                  className={cn(
+                    "flex items-center justify-between rounded-lg border px-2.5 py-2 text-left transition-colors",
+                    isSelected
+                      ? "border-brand bg-brand/15 text-fg"
+                      : "border-border bg-surface text-muted hover:text-fg",
+                  )}
+                >
+                  <div className="min-w-0">
+                    <span className="block font-mono text-xs font-extrabold">
+                      {asset.ticker}
+                    </span>
+                    <span className="block truncate text-[10px] text-muted">
+                      {asset.companyName}
+                    </span>
+                  </div>
+                  <span
+                    className={cn(
+                      "grid size-4.5 shrink-0 place-items-center rounded-md border",
+                      isSelected
+                        ? "border-brand bg-brand text-brand-ink"
+                        : "border-border-2",
+                    )}
+                  >
+                    {isSelected ? (
+                      <Check className="size-3 stroke-[3]" />
+                    ) : (
+                      <Plus className="size-3" />
+                    )}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex gap-2 pt-1">
+          <button
+            type="submit"
+            disabled={saving}
+            className="h-11 flex-1 rounded-xl bg-brand text-xs font-extrabold text-brand-ink disabled:opacity-60"
+          >
+            {saving
+              ? "Salvando no banco de dados…"
+              : "Salvar cadastro e acompanhar ativos"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-11 rounded-xl border border-border-2 px-4 text-xs font-semibold text-muted hover:text-fg"
+          >
+            Fechar
+          </button>
+        </div>
+      </form>
+    </DialogModal>
   );
 }
 
@@ -299,92 +648,76 @@ function WhatsappChannelModal({
   onClose: () => void;
   onLink: (phone: string) => void;
 }) {
-  const unlink = useSentinelStore((state) => state.unlinkWhatsappChannel);
-  const [draftPhone, setDraftPhone] = useState("62 94263-2021");
+  const [draftPhone, setDraftPhone] = useState(
+    (phone ?? "62 94263-2021").replace(/^\+55\s*/, ""),
+  );
   const [validationError, setValidationError] = useState("");
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setDraftPhone((phone ?? "62 94263-2021").replace(/^\+55\s*/, ""));
       setValidationError("");
     }
-  }, [open]);
+  }, [open, phone]);
 
   return (
     <DialogModal
       open={open}
-      title={phone ? "Canal WhatsApp Vinculado" : "Vincular Canal WhatsApp"}
+      title="Trocar número do WhatsApp"
       onClose={onClose}
     >
-      {phone ? (
-        <div className="space-y-4">
-          <div className="rounded-lg border border-border-2 bg-surface-2 p-3.5">
-            <p className="text-xs text-muted">Número destinatário configurado (Twilio API)</p>
-            <p className="mt-1 font-mono text-base font-bold text-fg">{phone}</p>
-          </div>
-          <p className="text-sm leading-relaxed text-muted">
-            Os disparos horários do pregão B3 (10h às 17h) e o boletim diário de fechamento são enviados para este número via gateway Twilio configurado em{" "}
-            <strong className="text-fg">Motor Sentinela</strong>.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="h-10 rounded-lg border border-border-2 bg-surface-2 px-4 text-sm font-medium text-fg hover:border-down hover:text-down"
-              onClick={() => {
-                unlink();
-                toast("Canal WhatsApp desvinculado");
-                onClose();
-              }}
-            >
-              Desvincular número
-            </button>
-            <button
-              type="button"
-              className="h-10 rounded-lg bg-brand px-4 text-sm font-bold text-brand-ink"
-              onClick={onClose}
-            >
-              Concluído
-            </button>
-          </div>
-        </div>
-      ) : (
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const digits = draftPhone.replace(/\D/g, "");
-            if (digits.length < 10 || digits.length > 13) {
-              setValidationError("Informe um número válido com DDD (ex.: 62 94263-2021).");
-              return;
-            }
-            setValidationError("");
-            const clean = draftPhone.trim().startsWith("+")
-              ? draftPhone.trim()
-              : `+55 ${draftPhone.trim()}`;
-            onLink(clean);
-          }}
-        >
-          <p className="text-sm leading-relaxed text-muted">
-            Informe o celular com DDD para receber os sinais de Swing Trade, Fibonacci 61,8% e agenda de proventos via Twilio WhatsApp.
-          </p>
-          <label className="block text-sm">
-            <span className="mb-1.5 block font-medium text-fg">WhatsApp (DDD + Número)</span>
-            <input
-              value={draftPhone}
-              onChange={(event) => setDraftPhone(event.target.value)}
-              inputMode="tel"
-              placeholder="62 94263-2021"
-              className="h-11 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
-            />
-          </label>
-          {validationError ? <p className="text-xs font-medium text-down">{validationError}</p> : null}
+      <form
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const digits = draftPhone.replace(/\D/g, "");
+          if (digits.length < 10 || digits.length > 13) {
+            setValidationError(
+              "Informe um número válido com DDD (ex.: 62 94263-2021).",
+            );
+            return;
+          }
+          setValidationError("");
+          const clean = draftPhone.trim().startsWith("+")
+            ? draftPhone.trim()
+            : `+55 ${draftPhone.trim()}`;
+          onLink(clean);
+        }}
+      >
+        <p className="text-sm leading-relaxed text-muted">
+          Informe o seu número com DDD para receber os alertas de variação, proventos, preço-alvo e fechamento diário no WhatsApp.
+        </p>
+        <label className="block text-sm">
+          <span className="mb-1.5 block font-medium text-fg">
+            Número do WhatsApp (com DDD)
+          </span>
+          <input
+            value={draftPhone}
+            onChange={(event) => setDraftPhone(event.target.value)}
+            inputMode="tel"
+            placeholder="62 94263-2021"
+            className="h-11 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
+          />
+        </label>
+        {validationError ? (
+          <p className="text-xs font-medium text-down">{validationError}</p>
+        ) : null}
+        <div className="flex gap-2">
           <button
             type="submit"
-            className="h-11 w-full rounded-lg bg-brand text-sm font-bold text-brand-ink"
+            className="h-11 flex-1 rounded-lg bg-brand text-sm font-bold text-brand-ink"
           >
-            Ativar Canal no Terminal
+            Salvar número
           </button>
-        </form>
-      )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-11 rounded-lg border border-border-2 px-4 text-sm text-muted hover:text-fg"
+          >
+            Cancelar
+          </button>
+        </div>
+      </form>
     </DialogModal>
   );
 }

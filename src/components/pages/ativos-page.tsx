@@ -1,571 +1,632 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
+import {
+  ArrowDownRight,
+  ArrowUpRight,
+  Check,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Target,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
-import { Lock, Plus, Search, SlidersHorizontal, Trash2 } from "lucide-react";
-import { DialogModal, PriceDisplay, SignedPct } from "@/components/bits";
-import { MarketNote } from "@/components/market-note";
+import { DialogModal, PriceDisplay } from "@/components/bits";
 import { cn } from "@/lib/cn";
+import { formatBrlCurrency } from "@/lib/format";
 import {
-  formatBrlCurrency,
-  formatInstrumentPrice,
-  formatSignedPct,
-} from "@/lib/format";
-import {
-  type AssetCategory,
-  computeTechnicalDiagnostic,
+  B3_UNIVERSE,
   getInstrumentSnapshot,
+  getMacroBenchmarks,
   getMarketRevision,
-  queryInstrumentCatalog,
   subscribeMarket,
+  type B3Instrument,
 } from "@/lib/market";
-import { isTierAuthorized, resolveTierSpec } from "@/lib/plans";
+import { resolveTierSpec } from "@/lib/plans";
 import { useSentinelStore } from "@/lib/store";
 
-const CATEGORY_FILTERS: Array<AssetCategory | "Todos"> = [
-  "Todos",
-  "Ações B3",
-  "FIIs",
-  "BDRs",
-  "ETFs",
-  "Stocks EUA",
-  "Cripto",
-  "Tesouro",
+type SortMode = "carteira" | "ganhos" | "recuos" | "alfabetica";
+
+const FALLBACK_BENCHMARKS = [
+  {
+    id: "ibov",
+    name: "IBOVESPA (B3)",
+    value: "170.284,48",
+    change: -0.25,
+    closes: [171200, 170900, 171400, 170600, 170800, 170500, 170284],
+  },
+  {
+    id: "ifix",
+    name: "IFIX (Fundos Imobiliários)",
+    value: "3.591,30",
+    change: 0.22,
+    closes: [3568, 3572, 3570, 3578, 3583, 3587, 3591],
+  },
+  {
+    id: "sp500",
+    name: "S&P 500 (EUA)",
+    value: "7.297,07",
+    change: -1.47,
+    closes: [7410, 7395, 7380, 7360, 7335, 7315, 7297],
+  },
 ];
 
-type SortCriterion = "priority" | "change_desc" | "rsi_asc" | "yield_desc" | "position_desc";
-
 export function AtivosPage() {
+  const activeTier = useSentinelStore((state) => state.activeTier);
   const monitoredTickers = useSentinelStore((state) => state.monitoredTickers);
   const custodyMap = useSentinelStore((state) => state.custodyMap);
-  const activeTier = useSentinelStore((state) => state.activeTier);
   const enrollInstrument = useSentinelStore((state) => state.enrollInstrument);
-  const unenrollInstrument = useSentinelStore((state) => state.unenrollInstrument);
-  const updateCustodyPosition = useSentinelStore((state) => state.updateCustodyPosition);
-  const triggerUpgradePrompt = useSentinelStore((state) => state.triggerUpgradePrompt);
+  const unenrollInstrument = useSentinelStore(
+    (state) => state.unenrollInstrument,
+  );
+  const updateCustodyPosition = useSentinelStore(
+    (state) => state.updateCustodyPosition,
+  );
+  const triggerUpgradePrompt = useSentinelStore(
+    (state) => state.triggerUpgradePrompt,
+  );
 
-  const [searchInput, setSearchInput] = useState("");
-  const [selectedCategory, setSelectedCategory] =
-    useState<(typeof CATEGORY_FILTERS)[number]>("Todos");
-  const [sortBy, setSortBy] = useState<SortCriterion>("priority");
-  const [calibratingTicker, setCalibratingTicker] = useState<string | null>(null);
+  const [sortMode, setSortMode] = useState<SortMode>("carteira");
+  const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [alertModalTicker, setAlertModalTicker] = useState<string | null>(null);
+  const [searchFilter, setSearchFilter] = useState("");
 
-  // Modal draft fields
-  const [draftQty, setDraftQty] = useState("");
-  const [draftAvgPrice, setDraftAvgPrice] = useState("");
-  const [draftCeiling, setDraftCeiling] = useState("");
-  const [draftFloor, setDraftFloor] = useState("");
-  const [draftNotes, setDraftNotes] = useState("");
-
-  const tierSpec = resolveTierSpec(activeTier);
-  const canCalibrateBands = isTierAuthorized(activeTier, "swing_trader");
   const revision = useSyncExternalStore(
     subscribeMarket,
     getMarketRevision,
     getMarketRevision,
   );
 
-  const enrichedRows = useMemo(() => {
+  const tierSpec = resolveTierSpec(activeTier);
+
+  const topBenchmarks = useMemo(() => {
     void revision;
-    const list = monitoredTickers
-      .map((ticker) => {
-        const asset = getInstrumentSnapshot(ticker);
-        const diag = computeTechnicalDiagnostic(asset);
-        const custody = custodyMap[ticker] ?? {
-          quantity: 100,
-          avgPrice: asset.price,
-        };
-        const fx = asset.currency === "USD" ? 5.74 : 1;
-        const positionBrl = custody.quantity * asset.price * fx;
-        const pnlPct =
-          custody.avgPrice > 0
-            ? ((asset.price - custody.avgPrice) / custody.avgPrice) * 100
-            : 0;
-        return { asset, diag, custody, positionBrl, pnlPct };
-      })
-      .filter(
-        ({ asset }) =>
-          selectedCategory === "Todos" || asset.category === selectedCategory,
+    const live = getMacroBenchmarks();
+    return FALLBACK_BENCHMARKS.map((fb) => {
+      const match = live.find(
+        (b) => b.id === fb.id || (fb.id === "sp500" && b.id === "spx"),
       );
-
-    return list.sort((a, b) => {
-      if (sortBy === "priority") return b.diag.setupPriority - a.diag.setupPriority;
-      if (sortBy === "change_desc") return b.asset.changePct - a.asset.changePct;
-      if (sortBy === "rsi_asc") return a.asset.rsi14 - b.asset.rsi14;
-      if (sortBy === "yield_desc") return b.asset.dividendYield - a.asset.dividendYield;
-      return b.positionBrl - a.positionBrl;
+      if (!match) return fb;
+      return {
+        id: fb.id,
+        name: fb.name,
+        value: match.value,
+        change: match.change,
+        closes:
+          match.closes && match.closes.length >= 4 ? match.closes : fb.closes,
+      };
     });
-  }, [monitoredTickers, custodyMap, selectedCategory, sortBy, revision]);
+  }, [revision]);
 
-  const allocationByCategory = useMemo(() => {
+  const instruments = useMemo(() => {
     void revision;
-    const totals = new Map<string, number>();
-    let grandTotal = 0;
-    for (const ticker of monitoredTickers) {
-      const asset = getInstrumentSnapshot(ticker);
-      const custody = custodyMap[ticker] ?? { quantity: 100, avgPrice: asset.price };
-      const fx = asset.currency === "USD" ? 5.74 : 1;
-      const val = custody.quantity * asset.price * fx;
-      grandTotal += val;
-      totals.set(asset.category, (totals.get(asset.category) ?? 0) + val);
+    const base = monitoredTickers.map(getInstrumentSnapshot);
+    if (sortMode === "ganhos") {
+      return [...base].sort((a, b) => b.changePct - a.changePct);
     }
-    return Array.from(totals.entries())
-      .map(([cat, val]) => ({
-        category: cat,
-        valueBrl: val,
-        sharePct: grandTotal > 0 ? (val / grandTotal) * 100 : 0,
-      }))
-      .sort((a, b) => b.sharePct - a.sharePct);
-  }, [monitoredTickers, custodyMap, revision]);
+    if (sortMode === "recuos") {
+      return [...base].sort((a, b) => a.changePct - b.changePct);
+    }
+    if (sortMode === "alfabetica") {
+      return [...base].sort((a, b) => a.ticker.localeCompare(b.ticker));
+    }
+    return base;
+  }, [monitoredTickers, sortMode, revision]);
 
-  const catalogSuggestions = queryInstrumentCatalog(searchInput).filter(
-    (item) => !monitoredTickers.includes(item.ticker),
-  );
+  const filteredInstruments = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return instruments;
+    return instruments.filter(
+      (i) =>
+        i.ticker.toLowerCase().includes(q) ||
+        i.companyName.toLowerCase().includes(q) ||
+        i.category.toLowerCase().includes(q),
+    );
+  }, [instruments, searchFilter]);
 
-  function handleAddTicker(rawTicker: string) {
-    const outcome = enrollInstrument(rawTicker);
-    if (outcome === "enrolled") {
-      toast.success(`${rawTicker.trim().toUpperCase()} adicionado ao radar MonitorB3`);
-      setSearchInput("");
+  function handleAddTicker(ticker: string) {
+    const outcome = enrollInstrument(ticker);
+    if (outcome === "invalid_symbol") {
+      toast.error("Informe um código B3 válido (ex.: PETR4, HGLG11, NVDC34).");
       return;
     }
     if (outcome === "duplicate") {
-      toast("Este ativo já está sendo monitorado na sua custódia.");
-    } else if (outcome === "capacity_reached") {
-      triggerUpgradePrompt(
-        "Capacidade do Plano Atingida",
-        `O plano ${tierSpec.title} comporta até ${tierSpec.maxInstruments} ativos simultâneos. Evolua de plano ou remova um papel da lista.`,
-      );
-    } else {
-      toast.error("Informe um ticker válido da B3 ou mercado global (ex.: PETR4, WEGE3, NVDC34).");
+      toast.message(`${ticker.toUpperCase()} já faz parte da sua carteira.`);
+      return;
     }
-  }
-
-  function openCalibrationModal(ticker: string) {
-    if (!canCalibrateBands) {
+    if (outcome === "capacity_reached") {
+      setAddModalOpen(false);
       triggerUpgradePrompt(
-        "Bandas de Alvo & Stop são exclusivas do Swing Trader+",
-        "A partir do plano Swing Trader você calibra preço médio, Alvo 2R (Take-Profit) e Stop-Loss técnico com alerta imediato no WhatsApp.",
+        `Capacidade de ${tierSpec.maxInstruments} ativos atingida`,
+        `Sua conta atual permite monitorar até ${tierSpec.maxInstruments} ativos simultâneos.`,
       );
       return;
     }
-    const asset = getInstrumentSnapshot(ticker);
-    const current = custodyMap[ticker] ?? {
-      quantity: 100,
-      avgPrice: asset.price,
-    };
-    setCalibratingTicker(ticker);
-    setDraftQty(String(current.quantity));
-    setDraftAvgPrice(String(current.avgPrice).replace(".", ","));
-    setDraftCeiling(
-      current.ceilingTarget != null
-        ? String(current.ceilingTarget).replace(".", ",")
-        : "",
-    );
-    setDraftFloor(
-      current.floorStop != null ? String(current.floorStop).replace(".", ",") : "",
-    );
-    setDraftNotes(current.notes ?? "");
+    toast.success(`${ticker.toUpperCase()} incluído na sua carteira RadarB3!`);
+  }
+
+  function handleRemoveAsset(ticker: string) {
+    unenrollInstrument(ticker);
+    if (selectedTicker === ticker) setSelectedTicker(null);
+    toast.message(`${ticker} removido da carteira monitorada.`);
   }
 
   return (
-    <div className="space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
+    <div className="space-y-6 pb-10">
+      {/* Cabeçalho da Carteira Monitorada */}
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-2 bg-surface p-5">
         <div>
-          <p className="text-xs text-muted">
-            ScienceBit MonitorB3 · Gestão de Custódia &amp; Scanner Técnico
+          <p className="font-mono text-xs font-bold uppercase tracking-wider text-brand">
+            Monitoramento em Tempo Real · ScienceBit Computer
           </p>
-          <h1 className="mt-0.5 text-2xl font-extrabold tracking-tight text-fg">
-            Custódia &amp; Radar de Ativos
+          <h1 className="mt-1 text-xl font-extrabold text-fg sm:text-2xl">
+            Minha Carteira B3 ({monitoredTickers.length}/{tierSpec.maxInstruments} ativos)
           </h1>
-          <MarketNote />
         </div>
-        <div className="text-right font-mono text-xs text-muted tabular-nums">
-          <span className="font-bold text-fg">{monitoredTickers.length}</span> de{" "}
-          <span>{tierSpec.maxInstruments}</span> ativos ({tierSpec.title})
-        </div>
+
+        <button
+          type="button"
+          onClick={() => setAddModalOpen(true)}
+          className="inline-flex h-10 items-center gap-2 rounded-xl bg-brand px-4 text-xs font-extrabold text-brand-ink hover:opacity-95 transition-opacity"
+        >
+          <Plus className="size-4 stroke-[2.6]" />
+          <span>Incluir Novo Ativo B3</span>
+        </button>
       </header>
 
-      {/* Allocation Breakdown Bar */}
-      {allocationByCategory.length > 0 ? (
-        <section className="rounded-xl border border-border bg-surface p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-fg">Distribuição Patrimonial por Classe</span>
-            <div className="flex flex-wrap items-center gap-3 font-mono text-muted tabular-nums">
-              {allocationByCategory.map((item) => (
-                <span key={item.category}>
-                  <strong className="text-fg">{item.category}</strong>{" "}
-                  {item.sharePct.toFixed(1)}%
-                </span>
-              ))}
-            </div>
-          </div>
-        </section>
-      ) : null}
-
-      {/* Search & Enrollment Box */}
-      <form
-        className="rounded-xl border border-border bg-surface p-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (searchInput.trim()) handleAddTicker(searchInput);
-        }}
-      >
-        <div className="flex flex-col gap-2.5 sm:flex-row">
-          <label className="flex h-11 flex-1 items-center gap-2.5 rounded-lg border border-border-2 bg-surface-2 px-3.5 focus-within:border-brand">
-            <Search className="size-4 text-muted" />
-            <input
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              placeholder="Buscar ativo por código, empresa ou setor — ex.: PETR4, WEGE3, SBSP3, KNCR11, BTC"
-              className="h-full min-w-0 flex-1 bg-transparent text-sm text-fg outline-none"
-            />
-          </label>
-          <button
-            type="submit"
-            className="inline-flex h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand px-4 text-xs font-bold text-brand-ink whitespace-nowrap"
-          >
-            <Plus className="size-4" />
-            <span>Incluir no Radar</span>
-          </button>
-        </div>
-
-        {searchInput.trim() ? (
-          <ul className="mt-3 divide-y divide-border rounded-lg border border-border bg-surface-2">
-            {catalogSuggestions.map((asset) => {
-              const diag = computeTechnicalDiagnostic(asset);
-              return (
-                <li key={asset.ticker}>
-                  <button
-                    type="button"
-                    onClick={() => handleAddTicker(asset.ticker)}
-                    className="flex w-full flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 text-left hover:bg-surface-3 transition-colors"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Plus className="size-4 text-brand" />
-                      <span className="font-mono text-sm font-bold text-fg">
-                        {asset.ticker}
-                      </span>
-                      <span className="text-sm text-muted">
-                        {asset.companyName} · {asset.sector}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
-                      <span className="text-fg">
-                        {formatInstrumentPrice(asset.price, asset.currency)}
-                      </span>
-                      <span className="text-brand">
-                        IFR {asset.rsi14.toFixed(0)} · {diag.setupTag}
-                      </span>
-                    </div>
-                  </button>
-                </li>
-              );
-            })}
-            {catalogSuggestions.length === 0 ? (
-              <li>
-                <button
-                  type="submit"
-                  className="w-full px-3.5 py-3 text-left text-xs text-muted hover:bg-surface-3"
+      {/* 3 Painéis de Índices de Referência com Barras de Candlesticks */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {topBenchmarks.map((idx) => {
+          const positive = idx.change >= 0;
+          return (
+            <div
+              key={idx.id}
+              className="flex items-center justify-between rounded-2xl border border-border bg-surface px-4 py-3.5"
+            >
+              <div>
+                <p className="font-mono text-[11px] font-bold uppercase tracking-wider text-muted">
+                  {idx.name}
+                </p>
+                <p className="mt-1 font-mono text-lg font-extrabold text-fg tabular-nums">
+                  {idx.value}
+                </p>
+                <p
+                  className={cn(
+                    "mt-0.5 inline-flex items-center gap-0.5 font-mono text-xs font-bold tabular-nums",
+                    positive ? "text-up" : "text-down",
+                  )}
                 >
-                  Incluir código personalizado{" "}
-                  <strong className="font-mono text-fg">
-                    {searchInput.trim().toUpperCase()}
-                  </strong>{" "}
-                  com sincronização via Yahoo Finance B3
-                </button>
-              </li>
-            ) : null}
-          </ul>
-        ) : (
-          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs text-muted">
-            <span>Sugestões do Scanner B3:</span>
-            {catalogSuggestions.slice(0, 6).map((item) => (
-              <button
-                key={item.ticker}
-                type="button"
-                onClick={() => handleAddTicker(item.ticker)}
-                className="rounded-md border border-border-2 bg-surface-2 px-2 py-0.5 font-mono text-xs text-fg hover:border-brand hover:text-brand transition-colors"
-              >
-                + {item.ticker}
-              </button>
-            ))}
-          </div>
-        )}
-      </form>
+                  {positive ? (
+                    <ArrowUpRight className="size-3.5" />
+                  ) : (
+                    <ArrowDownRight className="size-3.5" />
+                  )}
+                  <span>
+                    {positive ? "+" : ""}
+                    {idx.change.toFixed(2).replace(".", ",")}%
+                  </span>
+                </p>
+              </div>
+              <MiniCandlestickBars points={idx.closes} positive={positive} />
+            </div>
+          );
+        })}
+      </section>
 
-      {/* Filter & Sort Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
-          {CATEGORY_FILTERS.map((cat) => (
+      {/* Barra de Filtro e Ordenação Proprietária RadarB3 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface p-3.5">
+        <label className="flex h-9 min-w-60 flex-1 items-center gap-2 rounded-xl border border-border-2 bg-surface-2 px-3">
+          <Search className="size-4 text-muted" />
+          <input
+            value={searchFilter}
+            onChange={(e) => setSearchFilter(e.target.value)}
+            placeholder="Filtrar papel na carteira (ex.: PETR4, WEGE3, HGLG11...)"
+            className="w-full bg-transparent text-xs text-fg outline-none"
+          />
+        </label>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 inline-flex items-center gap-1 text-xs font-semibold text-muted">
+            <SlidersHorizontal className="size-3.5 text-brand" />
+            <span>Ordenar:</span>
+          </span>
+          {(
+            [
+              { code: "carteira", label: "Ordem da Carteira" },
+              { code: "ganhos", label: "▲ Maiores Ganhos" },
+              { code: "recuos", label: "▼ Maiores Recuos" },
+              { code: "alfabetica", label: "Código A-Z" },
+            ] as const
+          ).map((tab) => (
             <button
-              key={cat}
+              key={tab.code}
               type="button"
-              onClick={() => setSelectedCategory(cat)}
+              onClick={() => setSortMode(tab.code)}
               className={cn(
-                "h-9 shrink-0 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap",
-                selectedCategory === cat
+                "rounded-lg border px-3 py-1.5 text-xs font-bold transition-colors",
+                sortMode === tab.code
                   ? "border-brand bg-brand/15 text-brand"
-                  : "border-border bg-surface text-muted hover:text-fg",
+                  : "border-border-2 bg-surface-2 text-muted hover:text-fg",
               )}
             >
-              {cat}
+              {tab.label}
             </button>
           ))}
         </div>
-
-        <label className="flex items-center gap-2 text-xs text-muted">
-          <span>Ordenar:</span>
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortCriterion)}
-            aria-label="Ordenar lista de ativos"
-            className="h-9 rounded-lg border border-border-2 bg-surface px-2.5 text-xs font-semibold text-fg outline-none focus:border-brand"
-          >
-            <option value="priority">Prioridade de Setup Técnico</option>
-            <option value="rsi_asc">Menor IFR-14 (Mais Sobrevendido)</option>
-            <option value="change_desc">Maior Variação no Dia</option>
-            <option value="yield_desc">Maior Dividend Yield (12m)</option>
-            <option value="position_desc">Maior Peso Financeiro (R$)</option>
-          </select>
-        </label>
       </div>
 
-      {/* Main Custody & Technical Table */}
-      <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface">
-        {enrichedRows.length === 0 ? (
-          <li className="px-4 py-12 text-center text-sm text-muted">
-            Nenhum ativo encontrado para o filtro selecionado.
-          </li>
-        ) : (
-          enrichedRows.map(({ asset, diag, custody, positionBrl, pnlPct }) => {
-            const hitCeiling =
-              custody.ceilingTarget != null && asset.price >= custody.ceilingTarget;
-            const hitFloor =
-              custody.floorStop != null && asset.price <= custody.floorStop;
+      {/* Grade de 2 Colunas de Cartões de Ativos B3 */}
+      <section className="grid gap-3 sm:grid-cols-2">
+        {filteredInstruments.map((asset) => {
+          const positive = asset.changePct >= 0;
+          const pos = custodyMap[asset.ticker];
+          const hasTarget = Boolean(pos?.ceilingTarget || pos?.floorStop);
 
-            return (
-              <li
-                key={asset.ticker}
-                className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 hover:bg-surface-2/50 transition-colors"
-              >
-                {/* Ticker & Unboxed Metadata */}
-                <div className="min-w-[13rem] flex-1">
+          return (
+            <article
+              key={asset.ticker}
+              className="flex flex-col justify-between rounded-2xl border border-border-2 bg-surface p-4 hover:border-brand/50 transition-colors"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-base font-extrabold text-fg">
                       {asset.ticker}
                     </span>
-                    <span className="text-xs text-muted">
-                      · {asset.companyName} · {asset.category}
+                    <span className="rounded-md border border-border-2 bg-surface-2 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-muted">
+                      {asset.category}
                     </span>
+                    {hasTarget ? (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-brand/15 px-2 py-0.5 font-mono text-[10px] font-bold text-brand">
+                        <Target className="size-3" />
+                        Alvo Ativo
+                      </span>
+                    ) : null}
                   </div>
-                  <p className="mt-0.5 text-xs text-faint font-mono tabular-nums">
-                    {asset.sector} · IFR {asset.rsi14.toFixed(1)} · Fib 61,8%{" "}
-                    {formatInstrumentPrice(diag.fib618, asset.currency)} ·{" "}
-                    <strong className="text-brand">{diag.setupTag}</strong>
+                  <p className="mt-0.5 truncate text-xs text-muted">
+                    {asset.companyName}
                   </p>
                 </div>
 
-                {/* Custody & P&L */}
-                <div className="text-right font-mono text-xs tabular-nums">
-                  <p className="text-fg font-semibold">
-                    {custody.quantity} un. · {formatBrlCurrency(positionBrl)}
+                <div className="text-right font-mono tabular-nums">
+                  <p className="text-base font-extrabold text-fg">
+                    <PriceDisplay
+                      value={asset.price}
+                      currency={asset.currency}
+                    />
                   </p>
-                  <p className="text-muted">
-                    PM {formatInstrumentPrice(custody.avgPrice, asset.currency)} · P&amp;L{" "}
-                    <span className={pnlPct >= 0 ? "text-up font-semibold" : "text-down font-semibold"}>
-                      {formatSignedPct(pnlPct)}
+                  <p
+                    className={cn(
+                      "inline-flex items-center gap-0.5 text-xs font-bold",
+                      positive ? "text-up" : "text-down",
+                    )}
+                  >
+                    {positive ? (
+                      <ArrowUpRight className="size-3.5" />
+                    ) : (
+                      <ArrowDownRight className="size-3.5" />
+                    )}
+                    <span>
+                      {positive ? "+" : ""}
+                      {asset.changePct.toFixed(2).replace(".", ",")}%
                     </span>
                   </p>
                 </div>
+              </div>
 
-                {/* Spot Quote & Daily Variation */}
-                <div className="min-w-[6.5rem] text-right">
-                  <PriceDisplay
-                    value={asset.price}
-                    currency={asset.currency}
-                    className="block text-sm font-bold text-fg"
-                  />
-                  <SignedPct value={asset.changePct} className="text-xs" />
+              <div className="mt-3.5 flex items-center justify-between border-t border-border pt-3">
+                <div className="text-[11px] text-muted font-mono">
+                  {pos?.ceilingTarget ? (
+                    <span>
+                      Teto:{" "}
+                      <strong className="text-fg">
+                        {formatBrlCurrency(pos.ceilingTarget)}
+                      </strong>
+                    </span>
+                  ) : (
+                    <span>Monitoramento intradia ativo</span>
+                  )}
                 </div>
 
-                {/* Target Bands & Actions */}
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => openCalibrationModal(asset.ticker)}
-                    className={cn(
-                      "inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap",
-                      hitCeiling
-                        ? "border-up bg-up/15 text-up"
-                        : hitFloor
-                          ? "border-down bg-down/15 text-down"
-                          : "border-border-2 bg-surface-2 text-fg hover:border-brand",
-                    )}
+                    onClick={() => setAlertModalTicker(asset.ticker)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-brand/40 bg-brand/10 px-2.5 text-xs font-bold text-brand hover:bg-brand/20 transition-colors"
                   >
-                    {canCalibrateBands ? (
-                      <SlidersHorizontal className="size-3.5 text-brand" />
-                    ) : (
-                      <Lock className="size-3.5 text-muted" />
-                    )}
-                    <span>
-                      {hitCeiling
-                        ? "Alvo Atingido"
-                        : hitFloor
-                          ? "Stop Tocado"
-                          : custody.ceilingTarget != null
-                            ? `Alvo ${formatInstrumentPrice(custody.ceilingTarget, asset.currency)}`
-                            : "Calibrar Posição"}
-                    </span>
+                    <Target className="size-3.5" />
+                    <span>Gatilho de Preço</span>
                   </button>
-
                   <button
                     type="button"
+                    onClick={() => handleRemoveAsset(asset.ticker)}
                     aria-label={`Remover ${asset.ticker}`}
-                    onClick={() => {
-                      unenrollInstrument(asset.ticker);
-                      toast(`${asset.ticker} removido do radar`);
-                    }}
-                    className="grid size-10 place-items-center rounded-lg border border-transparent text-muted hover:border-border-2 hover:bg-surface-2 hover:text-down transition-colors"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-border-2 bg-surface-2 px-2.5 text-xs font-semibold text-muted hover:border-down hover:text-down transition-colors"
                   >
-                    <Trash2 className="size-4" />
+                    <Trash2 className="size-3.5" />
+                    <span>Excluir</span>
                   </button>
                 </div>
-              </li>
-            );
-          })
-        )}
-      </ul>
+              </div>
+            </article>
+          );
+        })}
+      </section>
 
-      {/* Calibration Modal */}
-      <DialogModal
-        open={calibratingTicker != null}
-        title={
-          calibratingTicker
-            ? `Calibrar Posição & Bandas · ${calibratingTicker}`
-            : "Calibrar Posição"
-        }
-        onClose={() => setCalibratingTicker(null)}
-      >
-        <p className="text-xs leading-relaxed text-muted">
-          Defina sua quantidade em custódia, preço médio e as bandas de realização (Alvo Teto) e proteção (Stop-Loss) monitoradas pelo Sentinela.
-        </p>
+      {/* Modal: Incluir Novo Ativo na Carteira */}
+      <AddAssetModal
+        open={addModalOpen}
+        monitoredTickers={monitoredTickers}
+        onClose={() => setAddModalOpen(false)}
+        onAdd={(ticker) => handleAddTicker(ticker)}
+      />
 
+      {/* Modal: Programar Gatilho de Preço-Alvo */}
+      <TargetAlertModal
+        ticker={alertModalTicker}
+        onClose={() => setAlertModalTicker(null)}
+        onSave={(ticker, ceiling, floor) => {
+          updateCustodyPosition(ticker, {
+            ceilingTarget: ceiling,
+            floorStop: floor,
+          });
+          setAlertModalTicker(null);
+          toast.success(
+            `Gatilho de preço configurado para ${ticker} no WhatsApp!`,
+          );
+        }}
+      />
+    </div>
+  );
+}
+
+function MiniCandlestickBars({
+  points,
+  positive,
+}: {
+  points: readonly number[];
+  positive: boolean;
+}) {
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const range = Math.max(1, max - min);
+  const stroke = positive ? "#10b981" : "#ef4444";
+
+  return (
+    <div className="flex h-9 items-end gap-1">
+      {points.slice(-7).map((p, idx) => {
+        const pct = Math.max(22, Math.round(((p - min) / range) * 100));
+        return (
+          <span
+            key={idx}
+            style={{
+              height: `${pct}%`,
+              backgroundColor: stroke,
+              opacity: 0.35 + (idx / 7) * 0.65,
+            }}
+            className="w-1.5 rounded-t-xs"
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function AddAssetModal({
+  open,
+  monitoredTickers,
+  onClose,
+  onAdd,
+}: {
+  open: boolean;
+  monitoredTickers: string[];
+  onClose: () => void;
+  onAdd: (ticker: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+
+  const suggestions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return B3_UNIVERSE.filter((item) => {
+      if (!q) return true;
+      return (
+        item.ticker.toLowerCase().includes(q) ||
+        item.companyName.toLowerCase().includes(q) ||
+        item.sector.toLowerCase().includes(q)
+      );
+    }).slice(0, 12);
+  }, [query]);
+
+  return (
+    <DialogModal
+      open={open}
+      title="Incluir Ativo na Carteira RadarB3"
+      onClose={onClose}
+    >
+      <div className="space-y-4">
         <form
-          className="mt-4 space-y-3.5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!calibratingTicker) return;
-
-            const parseNum = (str: string) =>
-              Number(str.trim().replace(/\./g, "").replace(",", "."));
-
-            const qty = Math.max(0, Math.round(parseNum(draftQty) || 0));
-            const avgPrice = parseNum(draftAvgPrice);
-            if (!Number.isFinite(avgPrice) || avgPrice <= 0) {
-              toast.error("Informe um preço médio válido.");
-              return;
-            }
-
-            const ceiling = draftCeiling.trim() ? parseNum(draftCeiling) : undefined;
-            const floor = draftFloor.trim() ? parseNum(draftFloor) : undefined;
-
-            updateCustodyPosition(calibratingTicker, {
-              quantity: qty,
-              avgPrice,
-              ceilingTarget:
-                ceiling && Number.isFinite(ceiling) && ceiling > 0
-                  ? ceiling
-                  : undefined,
-              floorStop:
-                floor && Number.isFinite(floor) && floor > 0 ? floor : undefined,
-              notes: draftNotes.trim(),
-            });
-            toast.success(`Parâmetros de ${calibratingTicker} salvos com sucesso.`);
-            setCalibratingTicker(null);
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!query.trim()) return;
+            onAdd(query.trim().toUpperCase());
+            setQuery("");
           }}
         >
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block text-xs">
-              <span className="mb-1 block font-semibold text-fg">
-                Quantidade (Ações/Cotas)
-              </span>
-              <input
-                value={draftQty}
-                onChange={(e) => setDraftQty(e.target.value)}
-                inputMode="numeric"
-                placeholder="100"
-                className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
-              />
-            </label>
-            <label className="block text-xs">
-              <span className="mb-1 block font-semibold text-fg">
-                Preço Médio (PM)
-              </span>
-              <input
-                value={draftAvgPrice}
-                onChange={(e) => setDraftAvgPrice(e.target.value)}
-                inputMode="decimal"
-                placeholder="35,80"
-                className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
-              />
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block text-xs">
-              <span className="mb-1 block font-semibold text-up">
-                Alvo Teto (Take-Profit 2R)
-              </span>
-              <input
-                value={draftCeiling}
-                onChange={(e) => setDraftCeiling(e.target.value)}
-                inputMode="decimal"
-                placeholder="42,50"
-                className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
-              />
-            </label>
-            <label className="block text-xs">
-              <span className="mb-1 block font-semibold text-down">
-                Piso Stop-Loss Técnico
-              </span>
-              <input
-                value={draftFloor}
-                onChange={(e) => setDraftFloor(e.target.value)}
-                inputMode="decimal"
-                placeholder="33,90"
-                className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
-              />
-            </label>
-          </div>
-
-          <label className="block text-xs">
-            <span className="mb-1 block font-semibold text-fg">
-              Tese / Estratégia do Papel
-            </span>
+          <label className="flex h-11 flex-1 items-center gap-2 rounded-xl border border-border-2 bg-surface-2 px-3">
+            <Search className="size-4 text-muted" />
             <input
-              value={draftNotes}
-              onChange={(e) => setDraftNotes(e.target.value)}
-              placeholder="Ex.: Pullback na Zona de Ouro Fibonacci 61,8%"
-              className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 text-xs text-fg outline-none focus:border-brand"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Buscar código B3 (ex.: PETR4, VALE3, HGLG11, NVDC34...)"
+              className="w-full bg-transparent text-sm text-fg outline-none"
             />
           </label>
+          <button
+            type="submit"
+            className="h-11 rounded-xl bg-brand px-4 text-xs font-extrabold text-brand-ink"
+          >
+            Incluir
+          </button>
+        </form>
+
+        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+          {suggestions.map((item: B3Instrument) => {
+            const enrolled = monitoredTickers.includes(item.ticker);
+            return (
+              <div
+                key={item.ticker}
+                className="flex items-center justify-between rounded-xl border border-border bg-surface-2 px-3.5 py-2.5"
+              >
+                <div>
+                  <p className="font-mono text-sm font-extrabold text-fg">
+                    {item.ticker}{" "}
+                    <span className="font-sans text-xs font-normal text-muted">
+                      · {item.companyName}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-faint">
+                    {item.category} · {item.sector}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={enrolled}
+                  onClick={() => onAdd(item.ticker)}
+                  className={cn(
+                    "inline-flex h-8 items-center gap-1 rounded-lg px-3 text-xs font-bold",
+                    enrolled
+                      ? "border border-border text-muted"
+                      : "bg-brand text-brand-ink",
+                  )}
+                >
+                  {enrolled ? (
+                    <>
+                      <Check className="size-3.5" />
+                      <span>Na carteira</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="size-3.5" />
+                      <span>Incluir</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </DialogModal>
+  );
+}
+
+function TargetAlertModal({
+  ticker,
+  onClose,
+  onSave,
+}: {
+  ticker: string | null;
+  onClose: () => void;
+  onSave: (
+    ticker: string,
+    ceiling: number | undefined,
+    floor: number | undefined,
+  ) => void;
+}) {
+  const custodyMap = useSentinelStore((state) => state.custodyMap);
+  const currentAsset = ticker ? getInstrumentSnapshot(ticker) : null;
+  const existing = ticker ? custodyMap[ticker] : undefined;
+
+  const [ceilingDraft, setCeilingDraft] = useState("");
+  const [floorDraft, setFloorDraft] = useState("");
+
+  const defaultCeiling = existing?.ceilingTarget
+    ? String(existing.ceilingTarget)
+    : currentAsset
+      ? (currentAsset.price * 1.08).toFixed(2)
+      : "";
+  const defaultFloor = existing?.floorStop
+    ? String(existing.floorStop)
+    : currentAsset
+      ? (currentAsset.price * 0.93).toFixed(2)
+      : "";
+
+  return (
+    <DialogModal
+      open={ticker != null}
+      title={ticker ? `Gatilho de Preço-Alvo · ${ticker}` : "Gatilho de Preço"}
+      onClose={onClose}
+    >
+      {currentAsset && ticker ? (
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const cVal = Number(
+              (ceilingDraft || defaultCeiling).replace(",", "."),
+            );
+            const fVal = Number((floorDraft || defaultFloor).replace(",", "."));
+            onSave(
+              ticker,
+              Number.isFinite(cVal) && cVal > 0 ? cVal : undefined,
+              Number.isFinite(fVal) && fVal > 0 ? fVal : undefined,
+            );
+          }}
+        >
+          <p className="text-xs leading-relaxed text-muted">
+            Cotação atual de{" "}
+            <strong className="text-fg">{ticker}</strong>:{" "}
+            <strong className="font-mono text-fg">
+              {formatBrlCurrency(currentAsset.price)}
+            </strong>
+            . O Sentinela do RadarB3 dispara uma mensagem no seu WhatsApp quando
+            o papel atingir qualquer um dos limites abaixo.
+          </p>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs">
+              <span className="mb-1 block font-bold text-up">
+                Gatilho de Teto / Alta (R$)
+              </span>
+              <input
+                defaultValue={defaultCeiling}
+                onChange={(e) => setCeilingDraft(e.target.value)}
+                inputMode="decimal"
+                className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
+              />
+            </label>
+
+            <label className="block text-xs">
+              <span className="mb-1 block font-bold text-down">
+                Gatilho de Piso / Suporte (R$)
+              </span>
+              <input
+                defaultValue={defaultFloor}
+                onChange={(e) => setFloorDraft(e.target.value)}
+                inputMode="decimal"
+                className="h-10 w-full rounded-lg border border-border-2 bg-surface-2 px-3 font-mono text-sm text-fg outline-none focus:border-brand"
+              />
+            </label>
+          </div>
 
           <div className="flex gap-2 pt-2">
             <button
               type="submit"
-              className="h-11 flex-1 rounded-lg bg-brand text-xs font-bold text-brand-ink"
+              className="h-11 flex-1 rounded-xl bg-brand text-xs font-extrabold text-brand-ink"
             >
-              Salvar Calibragem
+              Salvar Gatilho no RadarB3
             </button>
             <button
               type="button"
-              onClick={() => setCalibratingTicker(null)}
-              className="h-11 rounded-lg border border-border-2 px-4 text-xs font-semibold text-muted hover:text-fg"
+              onClick={onClose}
+              className="h-11 rounded-xl border border-border-2 px-4 text-xs font-semibold text-muted hover:text-fg"
             >
               Cancelar
             </button>
           </div>
         </form>
-      </DialogModal>
-    </div>
+      ) : null}
+    </DialogModal>
   );
 }

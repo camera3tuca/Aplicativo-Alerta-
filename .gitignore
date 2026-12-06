@@ -5,6 +5,8 @@ dist
 .nitro
 .tanstack
 .grok
+.playwright-cli
+.webintoapp-bundle
 .env
 .env.*
 !.env.example

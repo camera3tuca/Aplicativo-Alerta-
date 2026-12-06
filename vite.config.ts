@@ -73,6 +73,115 @@ function authPopupPlugin(): Plugin {
         try {
           const rawUrl = req.url ?? "";
           const pathOnly = rawUrl.split("?", 1)[0] ?? "";
+          if (pathOnly === "/api/whatsapp/webhook") {
+            const chunks: Buffer[] = [];
+            for await (const chunk of req) {
+              chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+            }
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+
+            let incomingBody = "";
+            let senderPhone = "";
+            let isJsonWebhook = false;
+
+            if (contentType.includes("application/json") || rawBody.trim().startsWith("{")) {
+              isJsonWebhook = true;
+              try {
+                const parsed = JSON.parse(rawBody) as {
+                  fromMe?: boolean;
+                  phone?: string;
+                  sender?: { identifier?: string };
+                  text?: { message?: string };
+                  content?: { body?: { message?: string } };
+                  message?: string;
+                  body?: string;
+                };
+                if (parsed.fromMe) {
+                  res.statusCode = 200;
+                  res.setHeader("content-type", "application/json");
+                  res.end(JSON.stringify({ ok: true, ignored: "fromMe" }));
+                  return;
+                }
+                senderPhone = String(
+                  parsed.phone ?? parsed.sender?.identifier ?? "5562942632021",
+                ).replace(/\D/g, "");
+                incomingBody = String(
+                  parsed.text?.message ??
+                    parsed.content?.body?.message ??
+                    parsed.message ??
+                    parsed.body ??
+                    "",
+                ).trim();
+              } catch {
+                // fallback
+              }
+            } else {
+              const params = new URLSearchParams(rawBody);
+              incomingBody = (params.get("Body") ?? "").trim();
+              senderPhone = (params.get("From") ?? "").replace(/\D/g, "");
+            }
+
+            const feedMod = (await server.ssrLoadModule("/src/lib/feed.ts")) as {
+              compileWhatsappDispatchText: (args: {
+                investorName: string;
+                monitoredTickers: string[];
+                swingThresholdPct: number;
+              }) => string;
+              buildSingleInstrumentRaioX: (ticker: string) => string;
+            };
+            const marketMod = (await server.ssrLoadModule("/src/lib/market.ts")) as {
+              DEFAULT_CUSTODY_TICKERS: string[];
+            };
+
+            const cleanCmd = incomingBody.toUpperCase().replace(/[^A-Z0-9]/g, "");
+            const replyText =
+              /^[A-Z]{4}[0-9]{1,2}$/.test(cleanCmd)
+                ? feedMod.buildSingleInstrumentRaioX(cleanCmd)
+                : feedMod.compileWhatsappDispatchText({
+                    investorName: "Mesa ScienceBit",
+                    monitoredTickers: marketMod.DEFAULT_CUSTODY_TICKERS,
+                    swingThresholdPct: 1.5,
+                  });
+
+            if (isJsonWebhook) {
+              const instanceId = (process.env.ZAPI_INSTANCE_ID ?? "").trim();
+              const token = (process.env.ZAPI_TOKEN ?? "").trim();
+              const clientToken = (process.env.ZAPI_CLIENT_TOKEN ?? "").trim();
+              if (instanceId && token && clientToken && senderPhone) {
+                void fetch(
+                  `https://zapi.omni.z-api.io/channels/${encodeURIComponent(instanceId)}/token/${encodeURIComponent(token)}/send-text`,
+                  {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      Authorization: `Bearer ${clientToken}`,
+                      "Client-Token": clientToken,
+                    },
+                    body: JSON.stringify({
+                      phone: senderPhone,
+                      message: replyText,
+                    }),
+                  },
+                ).catch(() => null);
+              }
+              res.statusCode = 200;
+              res.setHeader("content-type", "application/json; charset=utf-8");
+              res.end(JSON.stringify({ ok: true, replyText }));
+              return;
+            }
+
+            const escapedXml = replyText
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;");
+            const twiml = `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escapedXml}</Message></Response>`;
+
+            res.statusCode = 200;
+            res.setHeader("content-type", "text/xml; charset=utf-8");
+            res.end(twiml);
+            return;
+          }
           if (pathOnly !== "/auth/popup") {
             next();
             return;
@@ -171,7 +280,12 @@ export default defineConfig(({ command, isPreview }) => ({
     ...(command === "build" || isPreview
       ? [
           nitro({
-            preset: "vercel",
+            preset: "node-server",
+            output: {
+              dir: "dist",
+              serverDir: "dist/server",
+              publicDir: "dist/public",
+            },
             // Auto-registers server/middleware/* (the PWA install page +
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.
