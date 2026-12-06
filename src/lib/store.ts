@@ -20,6 +20,7 @@ import {
 } from "@/lib/plans";
 import {
   fetchPortfolioFromDb,
+  identifyUserInDb,
   savePortfolioToDb,
 } from "@/lib/portfolio-api";
 
@@ -82,9 +83,20 @@ export interface SentinelWorkspaceState {
   closeOnboardingModal: () => void;
   completeOnboardingAndSave: (args: {
     investorName: string;
+    email?: string;
     whatsappNumber: string;
     selectedTickers: string[];
   }) => Promise<boolean>;
+  identifyAndLoadUser: (args: {
+    email?: string | null;
+    whatsappNumber?: string | null;
+    uid?: string | null;
+  }) => Promise<{
+    found: boolean;
+    investorName?: string;
+    monitoredCount?: number;
+    error?: string;
+  }>;
   hydrateFromDatabase: () => Promise<void>;
   persistToDatabase: () => Promise<void>;
   dispatchTerminalCommand: (rawText: string) => void;
@@ -404,6 +416,7 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
             },
           },
         });
+        void get().persistToDatabase();
       },
       setModuleActive: (code, enabled) =>
         set({ activeModules: { ...get().activeModules, [code]: enabled } }),
@@ -430,12 +443,14 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
       closeOnboardingModal: () => set({ onboardingModalOpen: false }),
       completeOnboardingAndSave: async ({
         investorName,
+        email,
         whatsappNumber,
         selectedTickers,
       }) => {
         const cleanPhone = whatsappNumber.trim().startsWith("+")
           ? whatsappNumber.trim()
           : `+55 ${whatsappNumber.trim()}`;
+        const cleanEmail = (email ?? "").trim() || get().userEmail;
         const cleanTickers =
           selectedTickers.length > 0
             ? Array.from(
@@ -443,10 +458,42 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
               )
             : [...DEFAULT_CUSTODY_TICKERS];
 
+        const nextCustodyMap = { ...get().custodyMap };
+        const assetTargets: Record<
+          string,
+          { ceilingTarget?: number; floorStop?: number }
+        > = {};
+
+        for (const sym of cleanTickers) {
+          if (!nextCustodyMap[sym]) {
+            const snap = getInstrumentSnapshot(sym);
+            nextCustodyMap[sym] = {
+              quantity: 100,
+              avgPrice: Number((snap.price * 0.97).toFixed(2)),
+              ceilingTarget: Number((snap.price * 1.1).toFixed(2)),
+              floorStop: Number((snap.price * 0.93).toFixed(2)),
+              notes: "Monitoramento Radar B3",
+            };
+          }
+          const pos = nextCustodyMap[sym];
+          if (pos) {
+            assetTargets[sym] = {
+              ...(pos.ceilingTarget !== undefined
+                ? { ceilingTarget: pos.ceilingTarget }
+                : {}),
+              ...(pos.floorStop !== undefined
+                ? { floorStop: pos.floorStop }
+                : {}),
+            };
+          }
+        }
+
         set({
-          investorName: investorName.trim() || "Wilton de P. Soares Jr",
+          investorName: investorName.trim() || "Investidor RadarB3",
+          userEmail: cleanEmail,
           whatsappNumber: cleanPhone,
           monitoredTickers: cleanTickers,
+          custodyMap: nextCustodyMap,
           hasCompletedOnboarding: true,
           onboardingModalOpen: false,
         });
@@ -456,7 +503,7 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
             data: {
               idToken: get().idToken,
               uid: get().userUid,
-              email: get().userEmail,
+              email: cleanEmail,
               investorName: get().investorName,
               whatsappNumber: cleanPhone,
               swingThresholdPct: get().swingThresholdPct,
@@ -464,11 +511,93 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
               hourlyDispatch: get().hourlyB3DispatchEnabled,
               onboarded: true,
               monitoredTickers: cleanTickers,
+              assetTargets,
             },
           });
+          if (res.ok && res.profile) {
+            set({
+              userUid: res.profile.uid,
+              userEmail: res.profile.email,
+            });
+          }
           return res.ok;
         } catch {
           return false;
+        }
+      },
+      identifyAndLoadUser: async ({ email, whatsappNumber, uid }) => {
+        try {
+          const res = await identifyUserInDb({
+            data: {
+              idToken: get().idToken,
+              uid: uid ?? null,
+              email: email ?? null,
+              whatsappNumber: whatsappNumber ?? null,
+            },
+          });
+
+          if (!res.ok || !res.found || !res.profile) {
+            return {
+              found: false,
+              error:
+                res.error ??
+                "Nenhum cadastro encontrado com os dados informados.",
+            };
+          }
+
+          const p = res.profile;
+          const nextCustodyMap = { ...get().custodyMap };
+          for (const sym of p.monitoredTickers) {
+            const snap = getInstrumentSnapshot(sym);
+            const existing = nextCustodyMap[sym] ?? {
+              quantity: 100,
+              avgPrice: Number((snap.price * 0.97).toFixed(2)),
+              ceilingTarget: Number((snap.price * 1.1).toFixed(2)),
+              floorStop: Number((snap.price * 0.93).toFixed(2)),
+              notes: "Monitoramento Radar B3",
+            };
+            const dbTargets = p.assetTargets?.[sym];
+            nextCustodyMap[sym] = {
+              ...existing,
+              ...(dbTargets?.ceilingTarget !== undefined
+                ? { ceilingTarget: dbTargets.ceilingTarget }
+                : {}),
+              ...(dbTargets?.floorStop !== undefined
+                ? { floorStop: dbTargets.floorStop }
+                : {}),
+            };
+          }
+
+          set({
+            userUid: p.uid,
+            userEmail: p.email,
+            investorName: p.investorName || get().investorName,
+            whatsappNumber: p.whatsappNumber || get().whatsappNumber,
+            swingThresholdPct: p.swingThresholdPct || get().swingThresholdPct,
+            dailyClosingTime: p.dailyClosingTime || get().dailyClosingTime,
+            hourlyB3DispatchEnabled: p.hourlyDispatch,
+            hasCompletedOnboarding: true,
+            onboardingModalOpen: false,
+            monitoredTickers:
+              p.monitoredTickers.length > 0
+                ? p.monitoredTickers
+                : get().monitoredTickers,
+            custodyMap: nextCustodyMap,
+          });
+
+          return {
+            found: true,
+            investorName: p.investorName,
+            monitoredCount: p.monitoredTickers.length,
+          };
+        } catch (error) {
+          return {
+            found: false,
+            error:
+              error instanceof Error
+                ? error.message
+                : "Erro ao consultar o banco de dados.",
+          };
         }
       },
       hydrateFromDatabase: async () => {
@@ -478,19 +607,46 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
               idToken: get().idToken,
               uid: get().userUid,
               email: get().userEmail,
+              whatsappNumber: get().whatsappNumber,
             },
           });
           if (res.ok && res.profile) {
             const p = res.profile;
             if (p.monitoredTickers.length > 0) {
+              const nextCustodyMap = { ...get().custodyMap };
+              for (const sym of p.monitoredTickers) {
+                const snap = getInstrumentSnapshot(sym);
+                const existing = nextCustodyMap[sym] ?? {
+                  quantity: 100,
+                  avgPrice: Number((snap.price * 0.97).toFixed(2)),
+                  ceilingTarget: Number((snap.price * 1.1).toFixed(2)),
+                  floorStop: Number((snap.price * 0.93).toFixed(2)),
+                  notes: "Monitoramento Radar B3",
+                };
+                const dbTargets = p.assetTargets?.[sym];
+                nextCustodyMap[sym] = {
+                  ...existing,
+                  ...(dbTargets?.ceilingTarget !== undefined
+                    ? { ceilingTarget: dbTargets.ceilingTarget }
+                    : {}),
+                  ...(dbTargets?.floorStop !== undefined
+                    ? { floorStop: dbTargets.floorStop }
+                    : {}),
+                };
+              }
+
               set({
+                userUid: p.uid || get().userUid,
+                userEmail: p.email || get().userEmail,
                 investorName: p.investorName || get().investorName,
                 whatsappNumber: p.whatsappNumber || get().whatsappNumber,
-                swingThresholdPct: p.swingThresholdPct || get().swingThresholdPct,
+                swingThresholdPct:
+                  p.swingThresholdPct || get().swingThresholdPct,
                 dailyClosingTime: p.dailyClosingTime || get().dailyClosingTime,
                 hourlyB3DispatchEnabled: p.hourlyDispatch,
                 hasCompletedOnboarding: p.onboarded,
                 monitoredTickers: p.monitoredTickers,
+                custodyMap: nextCustodyMap,
               });
             } else {
               // Seed initial tickers in PostgreSQL if database record has 0 assets yet
@@ -503,7 +659,26 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
       },
       persistToDatabase: async () => {
         try {
-          await savePortfolioToDb({
+          const assetTargets: Record<
+            string,
+            { ceilingTarget?: number; floorStop?: number }
+          > = {};
+          const currentMap = get().custodyMap;
+          for (const sym of get().monitoredTickers) {
+            const pos = currentMap[sym];
+            if (pos) {
+              assetTargets[sym] = {
+                ...(pos.ceilingTarget !== undefined
+                  ? { ceilingTarget: pos.ceilingTarget }
+                  : {}),
+                ...(pos.floorStop !== undefined
+                  ? { floorStop: pos.floorStop }
+                  : {}),
+              };
+            }
+          }
+
+          const res = await savePortfolioToDb({
             data: {
               idToken: get().idToken,
               uid: get().userUid,
@@ -515,8 +690,15 @@ export const useSentinelStore = create<SentinelWorkspaceState>()(
               hourlyDispatch: get().hourlyB3DispatchEnabled,
               onboarded: get().hasCompletedOnboarding,
               monitoredTickers: get().monitoredTickers,
+              assetTargets,
             },
           });
+          if (res.ok && res.profile) {
+            set({
+              userUid: res.profile.uid,
+              userEmail: res.profile.email,
+            });
+          }
         } catch {
           // ignore transient offline errors
         }

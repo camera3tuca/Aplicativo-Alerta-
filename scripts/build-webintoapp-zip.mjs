@@ -439,17 +439,42 @@ const DEFAULT_ASSETS = [
 let state = {
   tab: "painel",
   investorName: localStorage.getItem("radarb3_name") || "Wilton de P. Soares Jr",
+  email: localStorage.getItem("radarb3_email") || "camera3.tuca@gmail.com",
   whatsapp: localStorage.getItem("radarb3_phone") || "+55 62 94263-2021",
   threshold: Number(localStorage.getItem("radarb3_threshold") || "2.0"),
   assets: JSON.parse(localStorage.getItem("radarb3_assets") || "null") || DEFAULT_ASSETS,
+  profiles: JSON.parse(localStorage.getItem("radarb3_profiles") || "{}"),
   lastSync: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
 };
 
+function normalizeKey(str) {
+  return (str || "").trim().toLowerCase();
+}
+
+function normalizeDigits(phone) {
+  const d = (phone || "").replace(/\\D/g, "");
+  return d.length >= 10 ? d.slice(-10) : d;
+}
+
 function saveState() {
   localStorage.setItem("radarb3_name", state.investorName);
+  localStorage.setItem("radarb3_email", state.email);
   localStorage.setItem("radarb3_phone", state.whatsapp);
   localStorage.setItem("radarb3_threshold", String(state.threshold));
   localStorage.setItem("radarb3_assets", JSON.stringify(state.assets));
+
+  const phoneKey = normalizeDigits(state.whatsapp);
+  const emailKey = normalizeKey(state.email);
+  const profileRecord = {
+    investorName: state.investorName,
+    email: state.email,
+    whatsapp: state.whatsapp,
+    threshold: state.threshold,
+    assets: state.assets
+  };
+  if (phoneKey) state.profiles["wa:" + phoneKey] = profileRecord;
+  if (emailKey) state.profiles["em:" + emailKey] = profileRecord;
+  localStorage.setItem("radarb3_profiles", JSON.stringify(state.profiles));
 }
 
 function formatBrl(val) {
@@ -480,7 +505,7 @@ function buildClosingBulletinText() {
   });
   return [
     "🐂 *RADARB3 · BOLETIM DE ENCERRAMENTO B3*",
-    "📅 Sessão: " + new Date().toLocaleDateString("pt-BR") + " · ScienceBit Computer",
+    "📅 Sessão: " + new Date().toLocaleDateString("pt-BR") + " · Investidor: " + state.investorName,
     "",
     "🌐 *Termômetro Macro & Índices*",
     "• *IBOV*: 170.284,48 pts (-0,25%)",
@@ -498,6 +523,21 @@ function buildClosingBulletinText() {
 function renderAll() {
   const syncEl = document.getElementById("sync-time");
   if (syncEl) syncEl.textContent = state.lastSync;
+
+  const headerNameEl = document.getElementById("investor-header-name");
+  if (headerNameEl) headerNameEl.textContent = state.investorName;
+
+  const activeProfileSummary = document.getElementById("active-profile-summary");
+  if (activeProfileSummary) {
+    activeProfileSummary.textContent = state.investorName + " · " + state.whatsapp + " (" + state.email + ") · " + state.assets.length + " ativos seguidos";
+  }
+
+  const nameInput = document.getElementById("reg-name-input");
+  if (nameInput && document.activeElement !== nameInput) nameInput.value = state.investorName;
+  const phoneInput = document.getElementById("reg-phone-input");
+  if (phoneInput && document.activeElement !== phoneInput) phoneInput.value = state.whatsapp;
+  const emailInput = document.getElementById("reg-email-input");
+  if (emailInput && document.activeElement !== emailInput) emailInput.value = state.email;
 
   const countEl = document.getElementById("metric-count");
   if (countEl) countEl.textContent = state.assets.length + " ativos";
@@ -567,6 +607,59 @@ function renderAll() {
   }
 }
 
+window.saveUserProfileForm = function(e) {
+  e.preventDefault();
+  const nameVal = (document.getElementById("reg-name-input").value || "").trim();
+  const phoneVal = (document.getElementById("reg-phone-input").value || "").trim();
+  const emailVal = (document.getElementById("reg-email-input").value || "").trim();
+  if (!nameVal || !phoneVal) return;
+
+  const oldPhoneKey = normalizeDigits(state.whatsapp);
+  const newPhoneKey = normalizeDigits(phoneVal);
+
+  state.investorName = nameVal;
+  state.whatsapp = phoneVal.startsWith("+") ? phoneVal : "+55 " + phoneVal;
+  state.email = emailVal || (newPhoneKey + "@radarb3.user");
+
+  // If registering a brand-new user with a different phone who isn't saved yet, keep their chosen assets
+  if (oldPhoneKey !== newPhoneKey && state.profiles["wa:" + newPhoneKey]) {
+    state.assets = state.profiles["wa:" + newPhoneKey].assets || state.assets;
+  }
+
+  saveState();
+  renderAll();
+  const statusEl = document.getElementById("profile-status-msg");
+  if (statusEl) {
+    statusEl.textContent = "✓ Cadastro e " + state.assets.length + " ativos salvos para " + state.investorName + "!";
+  }
+};
+
+window.identifyUserProfileForm = function(e) {
+  e.preventDefault();
+  const query = (document.getElementById("identify-query-input").value || "").trim();
+  if (!query) return;
+  const isEmail = query.includes("@");
+  const key = isEmail ? "em:" + normalizeKey(query) : "wa:" + normalizeDigits(query);
+  const found = state.profiles[key];
+  const statusEl = document.getElementById("profile-status-msg");
+
+  if (found) {
+    state.investorName = found.investorName;
+    state.email = found.email;
+    state.whatsapp = found.whatsapp;
+    state.threshold = found.threshold || 2.0;
+    state.assets = found.assets || DEFAULT_ASSETS;
+    saveState();
+    renderAll();
+    if (statusEl) {
+      statusEl.textContent = "✓ Bem-vindo(a), " + state.investorName + "! Seus " + state.assets.length + " ativos foram carregados.";
+    }
+  } else {
+    // Open cloud server to query PostgreSQL directly if not cached locally
+    window.location.href = CLOUD_SERVER_URL + "/configuracao";
+  }
+};
+
 window.removeTicker = function(ticker) {
   state.assets = state.assets.filter((a) => a.ticker !== ticker);
   saveState();
@@ -625,6 +718,7 @@ window.openCloudServer = function() {
 };
 
 document.addEventListener("DOMContentLoaded", () => {
+  saveState();
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
@@ -672,7 +766,7 @@ const indexHtml = `<!DOCTYPE html>
           <span>PREGÃO B3 · SINCRONIZADO ÀS <strong id="sync-time">Ao vivo</strong></span>
         </div>
         <h1 style="font-size:20px;font-weight:800;margin-top:10px;">
-          Painel de Monitoramento · Wilton de P. Soares Jr
+          Painel de Monitoramento · <span id="investor-header-name">Wilton de P. Soares Jr</span>
         </h1>
         <div class="metrics-grid">
           <div class="metric-tile">
@@ -737,7 +831,7 @@ const indexHtml = `<!DOCTYPE html>
           </div>
           <div class="asset-card">
             <strong style="color:var(--brand);font-size:12px;">02 · Banco PostgreSQL &amp; WhatsApp</strong>
-            <p style="font-size:12px;color:var(--muted);">Sua carteira personalizada aciona boletins automáticos via Z-API Omni no seu celular.</p>
+            <p style="font-size:12px;color:var(--muted);">Cada investidor cadastra seus dados e ativos seguidos, recuperando sua carteira ao se identificar.</p>
           </div>
         </div>
       </div>
@@ -746,15 +840,27 @@ const indexHtml = `<!DOCTYPE html>
     <!-- ABA 4: ALERTAS & CONTA -->
     <section id="view-conta" class="tab-view hidden" style="display:flex;flex-direction:column;gap:16px;">
       <div class="card">
-        <h2 style="font-size:18px;font-weight:800;">Canal WhatsApp &amp; Sincronização em Nuvem</h2>
-        <p style="font-size:12px;color:var(--muted);margin-top:4px;">
-          WhatsApp Vinculado: <strong style="color:var(--fg);">+55 62 94263-2021</strong> (Wilton de P. Soares Jr)
-        </p>
-        <div style="margin-top:14px;display:flex;flex-wrap:gap:10px;gap:10px;">
-          <button type="button" class="btn btn-brand" onclick="openCloudServer()">
-            Abrir Servidor Cloud SQL &amp; Z-API ao Vivo
-          </button>
-        </div>
+        <h2 style="font-size:18px;font-weight:800;">Cadastro &amp; Identificação do Investidor</h2>
+        <p id="active-profile-summary" style="font-size:12px;color:var(--brand);margin-top:4px;font-weight:700;"></p>
+        <p id="profile-status-msg" style="font-size:12px;color:var(--up);margin-top:4px;font-weight:700;"></p>
+
+        <form onsubmit="identifyUserProfileForm(event)" style="display:flex;gap:8px;margin-top:12px;">
+          <input id="identify-query-input" class="input-field" placeholder="Já tem cadastro? Digite seu WhatsApp ou E-mail..." />
+          <button type="submit" class="btn btn-outline">Carregar Meus Dados</button>
+        </form>
+
+        <form onsubmit="saveUserProfileForm(event)" style="display:flex;flex-direction:column;gap:8px;margin-top:14px;border-top:1px solid var(--border);padding-top:12px;">
+          <strong style="font-size:12px;">Novo Cadastro / Atualizar Dados e Ativos Seguidos</strong>
+          <input id="reg-name-input" class="input-field" placeholder="Seu Nome Completo" />
+          <input id="reg-phone-input" class="input-field" placeholder="Seu WhatsApp com DDD (ex.: 62 94263-2021)" />
+          <input id="reg-email-input" class="input-field" placeholder="Seu E-mail" />
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+            <button type="submit" class="btn btn-brand">Salvar Cadastro e Ativos</button>
+            <button type="button" class="btn btn-outline" onclick="openCloudServer()">
+              Sincronizar com Banco Cloud SQL PostgreSQL
+            </button>
+          </div>
+        </form>
       </div>
     </section>
 

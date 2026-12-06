@@ -200,6 +200,7 @@ export function ConfigPage() {
   const activeTier = useSentinelStore((state) => state.activeTier);
   const investorName = useSentinelStore((state) => state.investorName);
   const userEmail = useSentinelStore((state) => state.userEmail);
+  const userUid = useSentinelStore((state) => state.userUid);
   const idToken = useSentinelStore((state) => state.idToken);
   const whatsappNumber = useSentinelStore((state) => state.whatsappNumber);
   const monitoredTickers = useSentinelStore((state) => state.monitoredTickers);
@@ -221,7 +222,12 @@ export function ConfigPage() {
   const openOnboardingModal = useSentinelStore(
     (state) => state.openOnboardingModal,
   );
+  const identifyAndLoadUser = useSentinelStore(
+    (state) => state.identifyAndLoadUser,
+  );
 
+  const [quickIdentityInput, setQuickIdentityInput] = useState("");
+  const [identifyingQuick, setIdentifyingQuick] = useState(false);
   const [isDevStudioHost, setIsDevStudioHost] = useState(false);
   useEffect(() => {
     const host = window.location.hostname;
@@ -377,26 +383,99 @@ export function ConfigPage() {
     }
   }
 
+  async function handleQuickIdentify(event: React.FormEvent) {
+    event.preventDefault();
+    const raw = quickIdentityInput.trim();
+    if (!raw) {
+      toast.error("Informe seu WhatsApp (com DDD) ou E-mail cadastrado.");
+      return;
+    }
+    const isEmail = raw.includes("@");
+    const digits = raw.replace(/\D/g, "");
+    if (!isEmail && digits.length < 10) {
+      toast.error("Informe um WhatsApp válido com DDD ou E-mail.");
+      return;
+    }
+
+    setIdentifyingQuick(true);
+    try {
+      const res = await identifyAndLoadUser({
+        email: isEmail ? raw : null,
+        whatsappNumber: !isEmail ? raw : null,
+      });
+      if (res.found) {
+        setQuickIdentityInput("");
+        toast.success(
+          `Cadastro de ${res.investorName} carregado do PostgreSQL com ${res.monitoredCount} ativos seguidos!`,
+        );
+      } else {
+        toast.error(
+          res.error ??
+            "Cadastro não encontrado. Clique em 'Novo Cadastro / Editar Carteira' para salvar seus ativos.",
+        );
+      }
+    } finally {
+      setIdentifyingQuick(false);
+    }
+  }
+
   return (
     <div className="mx-auto max-w-4xl space-y-5 pb-10">
       {/* Cabeçalho da Conta & Banco PostgreSQL */}
-      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border-2 bg-surface p-5">
-        <div>
-          <p className="font-mono text-xs font-bold uppercase tracking-wider text-brand">
-            Parâmetros da Conta · Cloud SQL PostgreSQL
-          </p>
-          <h1 className="mt-1 text-xl font-extrabold text-fg sm:text-2xl">
-            Alertas WhatsApp &amp; Preferências do RadarB3
-          </h1>
+      <header className="space-y-4 rounded-2xl border border-border-2 bg-surface p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-mono text-xs font-bold uppercase tracking-wider text-brand">
+              Parâmetros da Conta · Cloud SQL PostgreSQL Ativo
+            </p>
+            <h1 className="mt-1 text-xl font-extrabold text-fg sm:text-2xl">
+              Alertas WhatsApp &amp; Preferências do RadarB3
+            </h1>
+          </div>
+          <button
+            type="button"
+            onClick={openOnboardingModal}
+            className="inline-flex h-10 items-center gap-2 rounded-xl border border-brand/40 bg-brand/15 px-4 text-xs font-extrabold text-brand hover:bg-brand/25 transition-colors"
+          >
+            <Database className="size-4" />
+            <span>Novo Cadastro / Editar Carteira no Banco</span>
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={openOnboardingModal}
-          className="inline-flex h-10 items-center gap-2 rounded-xl border border-brand/40 bg-brand/15 px-4 text-xs font-extrabold text-brand hover:bg-brand/25 transition-colors"
+
+        {/* Barra de Identificação Rápida no PostgreSQL */}
+        <form
+          onSubmit={handleQuickIdentify}
+          className="flex flex-col gap-2.5 rounded-xl border border-border-2 bg-surface-2 p-3.5 sm:flex-row sm:items-center"
         >
-          <Database className="size-4" />
-          <span>Editar Cadastro e Carteira no Banco</span>
-        </button>
+          <div className="min-w-0 flex-1">
+            <span className="block text-xs font-bold text-fg">
+              Já possui cadastro? Identifique-se para carregar seus dados e ativos seguidos
+            </span>
+            <span className="block text-[11px] text-muted">
+              Sessão ativa:{" "}
+              <strong className="text-fg">{investorName}</strong> · ID:{" "}
+              <code className="font-mono text-brand">{userUid}</code> ·{" "}
+              {monitoredTickers.length} ativos salvos no PostgreSQL
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              value={quickIdentityInput}
+              onChange={(e) => setQuickIdentityInput(e.target.value)}
+              placeholder="Seu WhatsApp ou E-mail..."
+              className="h-9 w-full rounded-lg border border-border-2 bg-surface px-3 font-mono text-xs text-fg outline-none focus:border-brand sm:w-56"
+            />
+            <button
+              type="submit"
+              disabled={identifyingQuick}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-brand px-3.5 text-xs font-extrabold text-brand-ink disabled:opacity-60"
+            >
+              <span>
+                {identifyingQuick ? "Buscando…" : "Carregar Cadastro"}
+              </span>
+            </button>
+          </div>
+        </form>
       </header>
 
       {/* 2 Painéis Superiores: Canal WhatsApp Vinculado + Capacidade da Licença ScienceBit */}
@@ -869,6 +948,29 @@ export function ConfigPage() {
               </div>
               <p className="mt-1.5 text-xs font-medium text-fg">
                 {GOOGLE_PLAY_SHORT_DESC}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-border-2 bg-surface-2 p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-xs font-bold text-brand">
+                  Notas da versão (Release Notes · Google Play Console · máx. 500 caracteres)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const notes = `<pt-BR>\nVersão 1.1.0 — RadarB3 · ScienceBit Computer:\n• Cadastro e sincronização da carteira personalizada em banco de dados Cloud SQL PostgreSQL.\n• Recuperação instantânea dos seus dados e ativos seguidos (Ações, FIIs e BDRs) ao se identificar por WhatsApp, E-mail ou Google.\n• Monitoramento intradia da B3, curva do Tesouro Direto, agenda de dividendos e boletins de fechamento no WhatsApp.\n</pt-BR>`;
+                    void navigator.clipboard.writeText(notes);
+                    toast.success("Notas da versão copiadas!");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border-2 bg-surface px-2.5 py-1 text-xs font-bold text-fg hover:border-brand"
+                >
+                  <Copy className="size-3.5 text-brand" />
+                  <span>Copiar Notas da Versão</span>
+                </button>
+              </div>
+              <p className="mt-2 whitespace-pre-line font-mono text-[11px] leading-relaxed text-fg">
+                {`<pt-BR>\nVersão 1.1.0 — RadarB3 · ScienceBit Computer:\n• Cadastro e sincronização da carteira personalizada em banco de dados Cloud SQL PostgreSQL.\n• Recuperação instantânea dos seus dados e ativos seguidos (Ações, FIIs e BDRs) ao se identificar por WhatsApp, E-mail ou Google.\n• Monitoramento intradia da B3, curva do Tesouro Direto, agenda de dividendos e boletins de fechamento no WhatsApp.\n</pt-BR>`}
               </p>
             </div>
 
