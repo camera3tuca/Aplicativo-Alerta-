@@ -18,3 +18,10 @@ attachments
 screenshots
 .DS_Store
 *.log
+
+dist-mobile/
+*.keystore
+*.jks
+android/app/build/
+android/.gradle/
+android/local.properties

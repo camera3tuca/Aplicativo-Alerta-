@@ -438,9 +438,9 @@ const DEFAULT_ASSETS = [
 
 let state = {
   tab: "painel",
-  investorName: localStorage.getItem("radarb3_name") || "Wilton de P. Soares Jr",
-  email: localStorage.getItem("radarb3_email") || "camera3.tuca@gmail.com",
-  whatsapp: localStorage.getItem("radarb3_phone") || "+55 62 94263-2021",
+  investorName: localStorage.getItem("radarb3_name") || "Investidor B3",
+  email: localStorage.getItem("radarb3_email") || "",
+  whatsapp: localStorage.getItem("radarb3_phone") || "",
   threshold: Number(localStorage.getItem("radarb3_threshold") || "2.0"),
   assets: JSON.parse(localStorage.getItem("radarb3_assets") || "null") || DEFAULT_ASSETS,
   profiles: JSON.parse(localStorage.getItem("radarb3_profiles") || "{}"),
