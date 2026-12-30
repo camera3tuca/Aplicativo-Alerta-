@@ -5,22 +5,20 @@ on:
 
 jobs:
   build-aab:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, radarb3-local-build]
+    env:
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Setup Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
+      - name: Verify local Node and Java toolchain
+        run: |
+          node -v
+          java -version
+          ls -la "$ANDROID_HOME/platforms"
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
